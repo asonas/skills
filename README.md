@@ -35,6 +35,7 @@ mise exec -- ruby test/apple_interface_guidelines_scripts_test.rb
 bash test/apple_interface_guidelines_skill_test.sh
 bash test/herdr_lead_muse_task_test.sh
 mise exec -- ruby test/vault_state_test.rb
+mise exec -- ruby test/yarukoto_test.rb
 ```
 
 Tests use synthetic fixtures and temporary directories, not the personal Vault. Validate skill metadata and inspect references before publishing, and check the manifests with `claude plugin validate .`.

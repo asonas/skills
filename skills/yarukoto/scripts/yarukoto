@@ -1,0 +1,8 @@
+#!/bin/bash
+# Entry point for every caller, including Muse over Rex with a minimal PATH
+# and symlinks such as ~/.local/bin/yarukoto.
+set -euo pipefail
+# mise's Ruby first: the system Ruby is too old for the script.
+export PATH="$HOME/.local/share/mise/shims:$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+self="$(realpath "${BASH_SOURCE[0]}")"
+exec ruby "$(dirname "$self")/yarukoto.rb" "$@"
