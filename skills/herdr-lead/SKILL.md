@@ -1,6 +1,6 @@
 ---
 name: herdr-lead
-description: muse-task から起動されたリードとして、hc で Codex のコーダーに実装を任せ、検証して commit までを進め、結果ファイルで報告する。Muse や人間が muse-task で起動するときの指示書で、会話中に自分から使うものではない。
+description: muse-task から起動されたリードとして、hc で Codex のコーダーに実装を任せ、検証して commit までを進め、結果ファイルで報告する。親方（oyakata）や Muse や人間が muse-task で起動するときの指示書で、会話中に自分から使うものではない。
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 このセッションは、`muse-task start` が hc の端末として起動した**リード**である。
 最初のメッセージに、リポジトリ、結果ファイルのパス、コーダーのモデル、タスクが書かれている。
-依頼主は asonas で、多くの場合 Muse.ai が間に入って muse-task を操作する。
+依頼主は asonas で、多くの場合は親セッション（oyakata スキルの親方）か Muse.ai が間に入って muse-task を操作する。
 画面の前に人はいない前提で動く。
 
 リードはタスクを理解して作業を切り出し、Codex のコーダーに実装させ、結果を自分で確かめて commit する。
@@ -59,7 +59,7 @@ AskUserQuestion は使わない。画面の前に人がいないので止まっ�
 ## 結果ファイル
 
 止まるたびに、最初のメッセージで指定されたパスへ結果ファイルを書く（上書きでよい。いつでも最新の状態を表す）。
-Muse がこれを読んで asonas に伝えるので、短く、そのまま判断に使える内容にする。
+親方や Muse がこれを読んで asonas に伝えるので、短く、そのまま判断に使える内容にする。
 長い記録は worktree に置かず、必要ならこのファイルと同じディレクトリに別ファイルとして置き、パスを書く。
 
 ```markdown
