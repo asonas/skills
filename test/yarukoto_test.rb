@@ -70,6 +70,15 @@ class YarukotoTest < Minitest::Test
     assert_includes text, "More details\n\n## やりとり\n"
   end
 
+  def test_japanese_items_work_without_a_locale
+    no_locale = { 'LANG' => nil, 'LC_ALL' => nil, 'LC_CTYPE' => nil, 'RUBYOPT' => nil }
+    id = add('--body', '本文', 'お散歩する', env: no_locale)
+    assert_equal 0, run_yk('note', id, '行ってきた', env: no_locale)[2]
+    out, err, code = run_yk('ls', env: no_locale)
+    assert_equal 0, code, err
+    assert_includes out.force_encoding('UTF-8'), 'お散歩する'
+  end
+
   def test_agents_are_recorded_as_agents_and_their_items_wait_for_acceptance
     id, = nil
     out, err, code = run_yk('add', '--from', 'asonas', 'Refactor the parser', env: AGENT)

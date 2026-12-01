@@ -14,6 +14,11 @@ require 'optparse'
 require 'time'
 require 'yaml'
 
+# Muse and other SSH callers may run without a locale, where Ruby would read
+# the Japanese item files as US-ASCII and arguments as binary.
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = nil
+
 module Yarukoto
   KINDS = %w[task habit read-later].freeze
   STATUSES = %w[proposed todo doing waiting done dropped].freeze
@@ -360,7 +365,7 @@ module Yarukoto
   TEXT
 
   def main(argv)
-    command, *rest = argv
+    command, *rest = argv.map { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
     case command
     when 'add' then add(rest)
     when 'ls' then list(rest)
