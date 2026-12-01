@@ -96,7 +96,7 @@ module CodexConversations
 
   def render(data)
     attributes = {
-      'type' => 'conversation', 'generator' => 'save-conversation/v1',
+      'type' => 'conversation', 'generator' => 'save-conversation/v1', 'host' => ConversationImport.host,
       'session_id' => data[:id], 'source' => data[:path],
       'source_bytes' => data[:bytes], 'source_sha256' => data[:digest],
       'cwd' => data[:meta]['cwd'], 'parent_thread_id' => data[:meta]['parent_thread_id'],

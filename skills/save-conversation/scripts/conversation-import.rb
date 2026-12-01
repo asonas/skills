@@ -6,6 +6,7 @@ require 'digest'
 require 'fileutils'
 require 'tempfile'
 require 'optparse'
+require 'socket'
 require_relative '../../obsidian-vault/scripts/resolve-vault'
 
 # Shared import loop for agent transcripts. Each source supplies an adapter
@@ -16,6 +17,12 @@ require_relative '../../obsidian-vault/scripts/resolve-vault'
 # separate cursor commit, so interruption cannot duplicate appended messages.
 module ConversationImport
   module_function
+
+  # The machine whose JSONL backs a note. Same naming as yarukoto and
+  # activities, so one machine has one name across the vault.
+  def host
+    Socket.gethostname.split('.').first.to_s.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
+  end
 
   def quote(part)
     # Quote message Markdown so it cannot impersonate speaker headings.

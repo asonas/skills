@@ -145,6 +145,7 @@ module ClaudeConversations
   def render(data)
     attributes = {
       'type' => 'conversation', 'generator' => 'save-conversation/v1', 'agent' => 'claude-code',
+      'host' => ConversationImport.host,
       'session_id' => data[:id], 'source' => data[:path],
       'source_bytes' => data[:bytes], 'source_sha256' => data[:digest],
       'cwd' => data[:meta]['cwd'], 'git_branch' => data[:meta]['git_branch'], 'title' => data[:title],

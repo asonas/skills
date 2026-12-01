@@ -6,6 +6,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'rbconfig'
+require 'socket'
 
 class ClaudeConversationImportTest < Minitest::Test
   SKILLS_ROOT = ENV.fetch('SKILLS_ROOT', File.expand_path('../skills', __dir__))
@@ -53,6 +54,15 @@ class ClaudeConversationImportTest < Minitest::Test
   end
 
   def note = File.join(@vault, 'conversations', "claude-#{ID}.md")
+
+  # Machines share conversations/ through Obsidian Sync; readers need to know
+  # whose JSONL can confirm what a conversation did.
+  def test_records_the_machine_that_holds_the_source
+    write_session(human('こんにちは'))
+    success('--session', ID, '--apply')
+    expected = Socket.gethostname.split('.').first.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
+    assert_includes File.read(note), "\nhost: #{JSON.generate(expected)}\n"
+  end
 
   def test_keeps_human_and_assistant_text_only
     write_session(
