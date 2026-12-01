@@ -24,6 +24,25 @@ Skills are invoked with the plugin prefix: `$asonas:today` or `$asonas:wrapup` i
 
 Edit skill sources here and publish reviewed changes to `main`; installed plugins pick them up on the next marketplace update. Do not edit installed copies in the plugin caches. Bundled scripts are referenced from the skill directory (`<skill-dir>`), never from a fixed install path, because the cache location differs between agents.
 
+## Work dispatch: yarukoto, oyakata and herdr-lead
+
+Three skills work together to turn to-do items into reviewed commits.
+
+```
+asonas / Muse / any Herdr pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
+                                         \--one-line notice--> oyakata (parent session, /loop)
+oyakata --muse-task start--> herdr-lead (Claude lead) --hc--> Codex coder
+herdr-lead --muse-task notify--> oyakata --> results written back to the item
+```
+
+- `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals that only asonas or the parent session can accept.
+- `oyakata` is a Claude Code session that asonas runs through `/loop`. Each call is one round: it hands repository tasks to leads, answers read-only tasks itself, and records results on the items. Notices make a long loop interval sufficient.
+- `herdr-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
+- Nothing pushes, opens pull requests or writes to outside services because of an item. Those need asonas's direct instruction in the parent session's terminal.
+- To call `yarukoto` from shells outside the plugin, such as Muse over SSH, link the script from this clone: `ln -s ~/ghq/github.com/asonas/skills/skills/yarukoto/scripts/yarukoto ~/.local/bin/yarukoto`.
+
+The decision records behind this setup are private and live in the Vault.
+
 ## Private runtime data
 
 Skills may contain personal workflow conventions, but must not contain conversation exports, internal project records, search results, or real benchmark questions. Keep those in the local Vault. Wiki inspection records use `.agent-state/wiki-update/`; search benchmark data uses `.agent-state/vault-rag/`.
