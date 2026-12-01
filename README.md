@@ -37,6 +37,7 @@ herdr-lead --muse-task notify--> oyakata --> results written back to the item
 
 - `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals that only asonas or the parent session can accept.
 - `oyakata` is a Claude Code session that asonas runs through `/loop`. Each call is one round: it hands repository tasks to leads, answers read-only tasks itself, and records results on the items. Notices make a long loop interval sufficient.
+- Items reach every machine through Obsidian Sync, so any machine may add them, and item IDs carry the machine name. Only the machine registered with `yarukoto parent --claim` runs `oyakata`; two parents would pick up the same task before Sync shows the other's claim.
 - `herdr-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
 - Nothing pushes, opens pull requests or writes to outside services because of an item. Those need asonas's direct instruction in the parent session's terminal.
 - To call `yarukoto` from shells outside the plugin, such as Muse over SSH, link the script from this clone: `ln -s ~/ghq/github.com/asonas/skills/skills/yarukoto/scripts/yarukoto ~/.local/bin/yarukoto`.

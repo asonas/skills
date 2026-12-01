@@ -30,7 +30,7 @@ class YarukotoTest < Minitest::Test
     @env = {
       'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'FAKE_HC_LOG' => @log,
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
-      'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil
+      'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'YARUKOTO_HOST' => 'test-mac'
     }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
   end
@@ -65,9 +65,34 @@ class YarukotoTest < Minitest::Test
   def test_items_from_asonas_start_as_todo_with_details_in_frontmatter
     id = add('--repo', 'acme/widget', '--body', 'More details', 'Fix the typo: README')
     data, text = item(id)
-    assert_match(/\Ayk-\d{8}-\d{6}\z/, id)
+    assert_match(/\Ayk-\d{8}-\d{6}-test-mac\z/, id)
     assert_equal %w[task Fix\ the\ typo:\ README todo asonas acme/widget], data.values_at('kind', 'title', 'status', 'from', 'repo')
     assert_includes text, "More details\n\n## やりとり\n"
+  end
+
+  def test_the_parent_runs_on_one_named_machine
+    out, err, code = run_yk('parent')
+    refute_equal 0, code
+    assert_match(/no parent machine is set/, err)
+    assert_includes out, 'this machine: test-mac'
+
+    out, _, code = run_yk('parent', '--claim')
+    assert_equal 0, code
+    assert_includes out, 'parent: test-mac'
+    assert_equal({ 'oyakata_host' => 'test-mac' }, YAML.safe_load(File.read(File.join(@store, 'yarukoto-config.md')).split(/^---$\n/, 3)[1]))
+    assert_equal [], run_yk('ls').first.lines, 'the setting is not an item'
+
+    other = { 'YARUKOTO_HOST' => 'Home Server' }
+    out, err, code = run_yk('parent', env: other)
+    refute_equal 0, code
+    assert_includes out, 'this machine: home-server'
+    assert_match(/oyakata runs on test-mac/, err)
+
+    parent_elsewhere = AGENT.merge(other, 'HC_TERMINAL_ID' => 'p1', 'FAKE_HC_LABELS' => '{"oyakata.parent":"1"}')
+    proposal = add('Proposal', env: AGENT)
+    refute_equal 0, run_yk('note', '--from', 'oyakata', proposal, 'x', env: parent_elsewhere)[2]
+    refute_equal 0, run_yk('set', proposal, 'status=todo', env: parent_elsewhere)[2]
+    assert_match(/-home-server\z/, add('From the server', env: other))
   end
 
   def test_japanese_items_work_without_a_locale
@@ -100,6 +125,11 @@ class YarukotoTest < Minitest::Test
     assert_match(/only the oyakata parent/, err)
 
     parent = AGENT.merge('HC_TERMINAL_ID' => 'p1', 'FAKE_HC_LABELS' => '{"oyakata.parent":"1"}').merge(ONE_PARENT)
+    _, err, code = run_yk('add', '--from', 'oyakata', 'x', env: parent)
+    refute_equal 0, code, 'a labelled terminal is not the parent until a machine is set'
+    assert_match(/parent machine/, err)
+
+    assert_equal 0, run_yk('parent', '--claim')[2]
     id = add('--from', 'oyakata', 'Split the request', env: parent)
     assert_equal %w[oyakata todo p1], item(id).first.values_at('from', 'status', 'terminal')
     assert_empty sends, 'oyakata does not notify itself'

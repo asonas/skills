@@ -11,6 +11,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'optparse'
+require 'socket'
 require 'time'
 require 'yaml'
 
@@ -26,8 +27,10 @@ module Yarukoto
   SOURCES = %w[asonas muse herdr agent oyakata].freeze
   SETTABLE = %w[title status repo lead url cycle due].freeze
   KEY_ORDER = %w[id kind title status from terminal repo lead url cycle last_done due created updated].freeze
-  ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-\d+)?\z/
+  # yk-<date>-<time>-<machine>[-n]. Older items have no machine part.
+  ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-[a-z0-9]+)*\z/
   PARENT_LABEL = 'oyakata.parent=1'
+  CONFIG_FILE = 'yarukoto-config.md'
   NOTES_HEADING = '## やりとり'
   SKILL_DIR = File.expand_path('..', __dir__)
 
@@ -91,20 +94,44 @@ module Yarukoto
     {}
   end
 
+  # Items reach every machine through Obsidian Sync, but locks and Herdr
+  # labels stay on one machine. Two parents would pick up the same task
+  # before Sync shows the other's claim, so the parent runs on one machine,
+  # named in the store, and IDs carry the machine that created them.
+  def host
+    name = ENV['YARUKOTO_HOST'].to_s
+    name = Socket.gethostname.split('.').first.to_s if name.empty?
+    name = name.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
+    raise Error, "cannot tell this machine's name; set YARUKOTO_HOST" if name.empty?
+
+    name
+  end
+
+  def parent_host
+    path = File.join(store_dir, CONFIG_FILE)
+    return nil unless File.file?(path)
+
+    data, = parse(File.read(path))
+    name = data['oyakata_host'].to_s
+    name.empty? ? nil : name
+  end
+
   def in_parent_terminal?
     terminal = ENV['HC_TERMINAL_ID'].to_s
-    !terminal.empty? && terminal_labels(terminal)['oyakata.parent'] == '1'
+    !terminal.empty? && parent_host == host && terminal_labels(terminal)['oyakata.parent'] == '1'
   end
 
   # The source is the caller's own claim, except that agents are always
-  # recorded as agents, and only the terminal labelled as the parent may say
-  # it is oyakata.
+  # recorded as agents, and only the terminal labelled as the parent, on the
+  # parent machine, may say it is oyakata.
   def source(claimed)
     claimed = claimed&.strip
     raise Error, "unknown source: #{claimed} (#{SOURCES.join(', ')})" if claimed && !SOURCES.include?(claimed)
 
     if claimed == 'oyakata'
-      raise Error, 'only the oyakata parent terminal may record oyakata as the source' unless in_parent_terminal?
+      unless in_parent_terminal?
+        raise Error, 'only the oyakata parent terminal on the parent machine may record oyakata as the source'
+      end
 
       return 'oyakata'
     end
@@ -163,7 +190,7 @@ module Yarukoto
   def create_file
     dir = store_dir
     FileUtils.mkdir_p(dir)
-    base = Time.now.strftime('yk-%Y%m%d-%H%M%S')
+    base = "#{Time.now.strftime('yk-%Y%m%d-%H%M%S')}-#{host}"
     (1..99).each do |n|
       id = n == 1 ? base : "#{base}-#{n}"
       File.open(File.join(dir, "#{id}.md"), File::WRONLY | File::CREAT | File::EXCL) { return id }
@@ -349,6 +376,29 @@ module Yarukoto
     nudge('note', id, data.merge('from' => from))
   end
 
+  # Without --claim, succeeds only on the parent machine, so oyakata can
+  # check it before every round.
+  def parent(argv)
+    claim = false
+    rest = OptionParser.new { |o| o.on('--claim', 'Make this machine the parent') { claim = true } }.parse(argv)
+    raise Error, 'parent takes no arguments besides --claim' unless rest.empty?
+
+    if claim
+      locked do
+        dir = store_dir
+        FileUtils.mkdir_p(dir)
+        tmp = File.join(dir, ".#{CONFIG_FILE}.#{Process.pid}.tmp")
+        note = "\nThe machine that runs the oyakata parent session. Only this machine picks up tasks.\n"
+        File.write(tmp, "#{YAML.dump('oyakata_host' => host)}---\n#{note}")
+        File.rename(tmp, File.join(dir, CONFIG_FILE))
+      end
+    end
+    configured = parent_host
+    puts "parent: #{configured || '(not set)'}", "this machine: #{host}"
+    raise Error, 'no parent machine is set; run yarukoto parent --claim on the machine that runs oyakata' unless configured
+    raise Error, "this machine is not the parent; oyakata runs on #{configured}" unless configured == host
+  end
+
   USAGE = <<~TEXT
     Usage:
       yarukoto add [--kind task|habit|read-later] [--from SOURCE] [--repo R] [--url U]
@@ -358,10 +408,12 @@ module Yarukoto
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto note [--from SOURCE] <id> <text>
+      yarukoto parent [--claim]           fails unless this machine runs oyakata
 
     Sources: #{SOURCES.join(', ')}. Inside an agent the source is always agent,
     and the item starts as proposed until asonas or oyakata accepts it.
-    Items live in <asonas vault>/yarukoto (YARUKOTO_DIR overrides).
+    Items live in <asonas vault>/yarukoto (YARUKOTO_DIR overrides). IDs carry
+    the machine name (YARUKOTO_HOST overrides the host name).
   TEXT
 
   def main(argv)
@@ -373,6 +425,7 @@ module Yarukoto
     when 'set' then set(rest)
     when 'done' then done(rest)
     when 'note' then note(rest)
+    when 'parent' then parent(rest)
     when '-h', '--help', 'help' then puts USAGE
     else
       warn USAGE
