@@ -1,7 +1,6 @@
 ---
 name: oyakata
 description: asonas のやること（yarukoto）を見張る親セッションとして、タスクをリポジトリごとの herdr-lead のリードに振り分け、結果を確かめて項目に記録する。asonas が /loop で親セッションにする Claude Code のセッションで呼ぶもので、会話中に自分から使うものではない。
-disable-model-invocation: true
 ---
 
 # oyakata - やることを回す親セッション
