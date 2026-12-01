@@ -17,6 +17,7 @@ Route known document kinds directly, without semantic classification:
 | Archived research from the retired digger skill | `digger-research/`, grouped by topic |
 | Coaching session or personal coaching goal | `coaching/` |
 | Note template | `template/` |
+| Yarukoto item (task, habit, read-later), owned by the yarukoto script | `yarukoto/` |
 
 Keep handwritten additions separate from files owned by importers or generators. Resolve attachment placement through the existing attachment workflow.
 

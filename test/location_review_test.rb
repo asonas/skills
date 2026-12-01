@@ -43,6 +43,7 @@ class LocationReviewTest < Minitest::Test
     today = Date.today
     write('daily/today.md', 'daily')
     write('conversations/chat.md', 'chat')
+    write('yarukoto/yk-20261201-120000.md', "---\nid: yk-20261201-120000\n---\n")
     included = write('notes/research.md', 'research')
     assert_equal [included], LocationReview.note_paths(@tmp, today)
   end

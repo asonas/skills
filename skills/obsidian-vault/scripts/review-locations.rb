@@ -8,7 +8,7 @@ require 'pathname'
 module LocationReview
   ENDPOINT = 'https://api.typesafe.ai/v1/systemone'
   MODEL = 'jev-1.13.0'
-  FIXED_ROOTS = %w[activities bookmarks books coaching conversations daily template weekly wiki].freeze
+  FIXED_ROOTS = %w[activities bookmarks books coaching conversations daily template weekly wiki yarukoto].freeze
   MAX_NOTES = 40
   MAX_BODY_BYTES = 24_000
 
