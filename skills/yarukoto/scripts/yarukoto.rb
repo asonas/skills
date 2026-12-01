@@ -25,8 +25,14 @@ module Yarukoto
   STATUSES = %w[proposed todo doing waiting done dropped].freeze
   CYCLES = %w[daily weekly].freeze
   SOURCES = %w[asonas muse herdr agent oyakata].freeze
-  SETTABLE = %w[title status repo lead url cycle due].freeze
-  KEY_ORDER = %w[id kind title status from terminal repo lead url cycle last_done due created updated].freeze
+  # Each area has its own oyakata on the machine that holds its
+  # repositories. Unsorted items are sorted by the personal parent, which
+  # stays awake on the home server.
+  AREAS = %w[work personal].freeze
+  UNSORTED = 'unsorted'
+  SORTING_AREA = 'personal'
+  SETTABLE = %w[title status area repo lead url cycle due].freeze
+  KEY_ORDER = %w[id kind area title status from terminal repo lead url cycle last_done due created updated].freeze
   # yk-<date>-<time>-<machine>[-n]. Older items have no machine part.
   ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-[a-z0-9]+)*\z/
   PARENT_LABEL = 'oyakata.parent=1'
@@ -96,8 +102,8 @@ module Yarukoto
 
   # Items reach every machine through Obsidian Sync, but locks and Herdr
   # labels stay on one machine. Two parents would pick up the same task
-  # before Sync shows the other's claim, so the parent runs on one machine,
-  # named in the store, and IDs carry the machine that created them.
+  # before Sync shows the other's claim, so each area's parent runs on one
+  # machine, named in the store, and IDs carry the machine that created them.
   def host
     name = ENV['VAULT_HOST'].to_s
     name = Socket.gethostname.split('.').first.to_s if name.empty?
@@ -107,18 +113,58 @@ module Yarukoto
     name
   end
 
-  def parent_host
+  def config
     path = File.join(store_dir, CONFIG_FILE)
-    return nil unless File.file?(path)
+    return {} unless File.file?(path)
 
-    data, = parse(File.read(path))
-    name = data['oyakata_host'].to_s
-    name.empty? ? nil : name
+    parse(File.read(path)).first
+  end
+
+  # area => machine name, for the areas that have a parent.
+  def parent_hosts
+    hosts = config['oyakata_hosts']
+    return {} unless hosts.is_a?(Hash)
+
+    hosts.to_h { |area, name| [area.to_s, name.to_s] }.select { |area, name| AREAS.include?(area) && !name.empty? }
+  end
+
+  def my_areas
+    parent_hosts.select { |_, name| name == host }.keys
+  end
+
+  def area_of(data)
+    AREAS.include?(data['area']) ? data['area'] : UNSORTED
+  end
+
+  def handling_area(data)
+    area = area_of(data)
+    area == UNSORTED ? SORTING_AREA : area
+  end
+
+  # The repository owner decides the area when the config lists it, so
+  # callers never have to know which organisations are work.
+  def classify(repo)
+    owner = repo.to_s.split('/').first.to_s.downcase
+    owners = config['repo_owners']
+    return UNSORTED if owner.empty? || !owners.is_a?(Hash)
+
+    AREAS.find { |area| Array(owners[area]).map { |o| o.to_s.downcase }.include?(owner) } || UNSORTED
   end
 
   def in_parent_terminal?
     terminal = ENV['HC_TERMINAL_ID'].to_s
-    !terminal.empty? && parent_host == host && terminal_labels(terminal)['oyakata.parent'] == '1'
+    !terminal.empty? && !my_areas.empty? && terminal_labels(terminal)['oyakata.parent'] == '1'
+  end
+
+  # A parent touches only the items of its own areas.
+  def check_parent_handles(id, data)
+    return if my_areas.include?(handling_area(data))
+
+    raise Error, "#{id} is a #{area_of(data)} item; its parent runs on #{parent_hosts[handling_area(data)] || 'no machine yet'}"
+  end
+
+  def acting_as_parent?
+    agent_env? && in_parent_terminal?
   end
 
   # The source is the caller's own claim, except that agents are always
@@ -130,7 +176,7 @@ module Yarukoto
 
     if claimed == 'oyakata'
       unless in_parent_terminal?
-        raise Error, 'only the oyakata parent terminal on the parent machine may record oyakata as the source'
+        raise Error, 'only the oyakata parent terminal on a parent machine may record oyakata as the source'
       end
 
       return 'oyakata'
@@ -217,6 +263,11 @@ module Yarukoto
   def nudge(event, id, data)
     return if data['from'] == 'oyakata'
 
+    elsewhere = parent_hosts[handling_area(data)]
+    if elsewhere && elsewhere != host
+      return warn("yarukoto: the #{handling_area(data)} parent runs on #{elsewhere}; it picks this up on its next round")
+    end
+
     out = hc('ls', '--json', '--label', PARENT_LABEL)
     return warn('yarukoto: warning: could not list the parent session; not notified') unless out
 
@@ -235,6 +286,7 @@ module Yarukoto
     opts = { kind: 'task' }
     parser = OptionParser.new do |o|
       o.on('--kind KIND') { |v| opts[:kind] = v }
+      o.on('--area AREA', 'work or personal; inferred from --repo when omitted') { |v| opts[:area] = v }
       o.on('--from SOURCE') { |v| opts[:from] = v }
       o.on('--repo REPO') { |v| opts[:repo] = v }
       o.on('--url URL') { |v| opts[:url] = v }
@@ -250,12 +302,13 @@ module Yarukoto
     raise Error, "unknown cycle: #{cycle} (#{CYCLES.join(', ')})" if cycle && !CYCLES.include?(cycle)
     raise Error, '--cycle is only for habits' if cycle && opts[:kind] != 'habit'
     Date.iso8601(opts[:due]) if opts[:due]
+    raise Error, "unknown area: #{opts[:area]} (#{AREAS.join(', ')})" if opts[:area] && !AREAS.include?(opts[:area])
 
     from = source(opts[:from])
     body = opts[:body] == '-' ? $stdin.read : opts[:body].to_s
     terminal = ENV['HC_TERMINAL_ID'].to_s
     data = {
-      'kind' => opts[:kind], 'title' => rest.first.strip,
+      'kind' => opts[:kind], 'area' => opts[:area] || classify(opts[:repo]), 'title' => rest.first.strip,
       'status' => from == 'agent' ? 'proposed' : 'todo', 'from' => from,
       'terminal' => terminal.empty? ? nil : terminal,
       'repo' => opts[:repo], 'url' => opts[:url], 'cycle' => cycle, 'due' => opts[:due],
@@ -271,7 +324,7 @@ module Yarukoto
       FileUtils.rm_f(path_for(id)) if id
       raise
     end
-    puts "id: #{id}", "status: #{data['status']}", "path: #{path_for(id)}"
+    puts "id: #{id}", "area: #{data['area']}", "status: #{data['status']}", "path: #{path_for(id)}"
     nudge('new', id, data)
   rescue Date::Error
     raise Error, "invalid date: #{opts[:due]} (YYYY-MM-DD)"
@@ -282,18 +335,20 @@ module Yarukoto
     OptionParser.new do |o|
       o.on('--status LIST') { |v| opts[:status] = v.split(',') }
       o.on('--kind KIND') { |v| opts[:kind] = v }
+      o.on('--area LIST', 'work, personal, unsorted') { |v| opts[:area] = v.split(',') }
       o.on('--all', 'Include finished items') { opts[:all] = true }
       o.on('--json') { opts[:json] = true }
     end.parse!(argv)
     dir = store_dir
     items = Dir.glob(File.join(dir, 'yk-*.md')).sort.filter_map do |path|
       data, = parse(File.read(path))
-      data.merge('state' => effective_status(data))
+      data.merge('state' => effective_status(data), 'area' => area_of(data))
     rescue Error, Psych::Exception
       warn "yarukoto: warning: skipped unreadable item #{File.basename(path)}"
       nil
     end
     items.select! { |d| d['kind'] == opts[:kind] } if opts[:kind]
+    items.select! { |d| opts[:area].include?(d['area']) } if opts[:area]
     if opts[:status]
       items.select! { |d| opts[:status].include?(d['state']) }
     elsif !opts[:all]
@@ -302,7 +357,7 @@ module Yarukoto
     if opts[:json]
       puts JSON.pretty_generate(items)
     else
-      items.each { |d| puts [d['id'], d['kind'], d['state'], d['title'], d['repo'] || d['url'] || d['cycle']].compact.join("\t") }
+      items.each { |d| puts [d['id'], d['kind'], d['state'], d['area'], d['title'], d['repo'] || d['url'] || d['cycle']].compact.join("\t") }
     end
   end
 
@@ -323,11 +378,13 @@ module Yarukoto
       raise Error, "unknown status: #{value} (#{STATUSES.join(', ')})" if key == 'status' && !STATUSES.include?(value)
       raise Error, "unknown cycle: #{value}" if key == 'cycle' && !value.empty? && !CYCLES.include?(value)
       raise Error, 'title cannot be empty' if key == 'title' && value.strip.empty?
+      raise Error, "unknown area: #{value} (#{AREAS.join(', ')})" if key == 'area' && !AREAS.include?(value)
 
       [key, value]
     end
     locked do
       data, body = load(id)
+      check_parent_handles(id, data) if acting_as_parent?
       if changes['status'] && changes['status'] != 'proposed' && data['status'] == 'proposed' && agent_env? && !in_parent_terminal?
         raise Error, 'agents cannot accept proposals; asonas or oyakata does'
       end
@@ -344,6 +401,7 @@ module Yarukoto
     id = argv.first
     locked do
       data, body = load(id)
+      check_parent_handles(id, data) if acting_as_parent?
       if data['kind'] == 'habit'
         data['last_done'] = today.iso8601
       else
@@ -365,6 +423,7 @@ module Yarukoto
     data = nil
     locked do
       data, body = load(id)
+      check_parent_handles(id, data) if from == 'oyakata'
       body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless body.include?(NOTES_HEADING)
       stamp = Time.now.strftime('%Y-%m-%d %H:%M')
       lines = text.strip.lines.map(&:chomp)
@@ -376,40 +435,68 @@ module Yarukoto
     nudge('note', id, data.merge('from' => from))
   end
 
-  # Without --claim, succeeds only on the parent machine, so oyakata can
-  # check it before every round.
+  # Without --claim, succeeds only on a parent machine (of --area when
+  # given), so oyakata can check it before every round.
   def parent(argv)
     claim = false
-    rest = OptionParser.new { |o| o.on('--claim', 'Make this machine the parent') { claim = true } }.parse(argv)
-    raise Error, 'parent takes no arguments besides --claim' unless rest.empty?
+    area = nil
+    rest = OptionParser.new do |o|
+      o.on('--area AREA') { |v| area = v }
+      o.on('--claim', 'Make this machine the parent of --area') { claim = true }
+    end.parse(argv)
+    raise Error, 'parent takes only --area and --claim' unless rest.empty?
+    raise Error, "unknown area: #{area} (#{AREAS.join(', ')})" if area && !AREAS.include?(area)
+    raise Error, 'parent --claim needs --area' if claim && !area
 
-    if claim
-      locked do
-        dir = store_dir
-        FileUtils.mkdir_p(dir)
-        tmp = File.join(dir, ".#{CONFIG_FILE}.#{Process.pid}.tmp")
-        note = "\nThe machine that runs the oyakata parent session. Only this machine picks up tasks.\n"
-        File.write(tmp, "#{YAML.dump('oyakata_host' => host)}---\n#{note}")
-        File.rename(tmp, File.join(dir, CONFIG_FILE))
-      end
+    claim_area(area) if claim
+    hosts = parent_hosts
+    AREAS.each { |a| puts "#{a}: #{hosts[a] || '(not set)'}" }
+    mine = area ? [area] & my_areas : my_areas
+    puts "this machine: #{host}", "this machine runs: #{mine.empty? ? '(none)' : mine.join(', ')}"
+    return unless mine.empty?
+
+    if area ? !hosts[area] : hosts.empty?
+      raise Error, "no parent machine is set#{area && " for #{area}"}; run yarukoto parent --claim --area AREA on the machine that runs oyakata"
     end
-    configured = parent_host
-    puts "parent: #{configured || '(not set)'}", "this machine: #{host}"
-    raise Error, 'no parent machine is set; run yarukoto parent --claim on the machine that runs oyakata' unless configured
-    raise Error, "this machine is not the parent; oyakata runs on #{configured}" unless configured == host
+    raise Error, "this machine is not a parent; #{hosts.map { |a, h| "#{a} runs on #{h}" }.join(', ')}"
+  end
+
+  CONFIG_NOTE = <<~TEXT
+
+    oyakata_hosts: the machine that runs oyakata for each area. Set with yarukoto parent --claim --area AREA.
+    repo_owners: repository owners (GitHub user or organisation) whose items belong to each area. Edit by hand.
+    Items whose area cannot be told are added as unsorted, and the personal parent sorts them.
+  TEXT
+
+  def claim_area(area)
+    locked do
+      cfg = config
+      cfg.delete('oyakata_host')
+      cfg['oyakata_hosts'] = (cfg['oyakata_hosts'].is_a?(Hash) ? cfg['oyakata_hosts'] : {}).merge(area => host)
+      cfg['repo_owners'] = { 'work' => [], 'personal' => ['asonas'] } unless cfg['repo_owners'].is_a?(Hash)
+      dir = store_dir
+      FileUtils.mkdir_p(dir)
+      tmp = File.join(dir, ".#{CONFIG_FILE}.#{Process.pid}.tmp")
+      File.write(tmp, "#{YAML.dump(cfg)}---\n#{CONFIG_NOTE}")
+      File.rename(tmp, File.join(dir, CONFIG_FILE))
+    end
   end
 
   USAGE = <<~TEXT
     Usage:
-      yarukoto add [--kind task|habit|read-later] [--from SOURCE] [--repo R] [--url U]
-                   [--cycle daily|weekly] [--due YYYY-MM-DD] [--body TEXT|-] <title>
-      yarukoto ls [--kind K] [--status s1,s2] [--all] [--json]
+      yarukoto add [--kind task|habit|read-later] [--area work|personal] [--from SOURCE]
+                   [--repo R] [--url U] [--cycle daily|weekly] [--due YYYY-MM-DD]
+                   [--body TEXT|-] <title>
+      yarukoto ls [--kind K] [--area a1,a2] [--status s1,s2] [--all] [--json]
       yarukoto show <id>
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto note [--from SOURCE] <id> <text>
-      yarukoto parent [--claim]           fails unless this machine runs oyakata
+      yarukoto parent [--area A] [--claim]  fails unless this machine runs oyakata
 
+    Without --area, the area comes from the --repo owner (repo_owners in
+    yarukoto-config.md); otherwise the item is unsorted and the personal
+    parent sorts it.
     Sources: #{SOURCES.join(', ')}. Inside an agent the source is always agent,
     and the item starts as proposed until asonas or oyakata accepts it.
     Items live in <asonas vault>/yarukoto (YARUKOTO_DIR overrides). IDs carry

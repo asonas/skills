@@ -70,29 +70,82 @@ class YarukotoTest < Minitest::Test
     assert_includes text, "More details\n\n## やりとり\n"
   end
 
-  def test_the_parent_runs_on_one_named_machine
+  SERVER = { 'VAULT_HOST' => 'Home Server' }.freeze
+  LABELLED = { 'HC_TERMINAL_ID' => 'p1', 'FAKE_HC_LABELS' => '{"oyakata.parent":"1"}' }.freeze
+
+  def config
+    YAML.safe_load(File.read(File.join(@store, 'yarukoto-config.md')).split(/^---$\n/, 3)[1])
+  end
+
+  def write_owners(work:, personal:)
+    path = File.join(@store, 'yarukoto-config.md')
+    File.write(path, YAML.dump(config.merge('repo_owners' => { 'work' => work, 'personal' => personal })) + "---\n")
+  end
+
+  # Work repositories live on the company laptop and hobby ones on the home
+  # server, so each area has its own parent machine.
+  def test_each_area_has_one_parent_machine
     out, err, code = run_yk('parent')
     refute_equal 0, code
     assert_match(/no parent machine is set/, err)
     assert_includes out, 'this machine: test-mac'
+    refute_equal 0, run_yk('parent', '--claim')[2], 'a claim names its area'
 
-    out, _, code = run_yk('parent', '--claim')
+    out, _, code = run_yk('parent', '--claim', '--area', 'work')
     assert_equal 0, code
-    assert_includes out, 'parent: test-mac'
-    assert_equal({ 'oyakata_host' => 'test-mac' }, YAML.safe_load(File.read(File.join(@store, 'yarukoto-config.md')).split(/^---$\n/, 3)[1]))
+    assert_includes out, "work: test-mac\npersonal: (not set)\n"
+    assert_includes out, 'this machine runs: work'
+    assert_equal 0, run_yk('parent', '--claim', '--area', 'personal', env: SERVER)[2]
+    assert_equal({ 'work' => 'test-mac', 'personal' => 'home-server' }, config['oyakata_hosts'])
+    assert_equal({ 'work' => [], 'personal' => ['asonas'] }, config['repo_owners'])
     assert_equal [], run_yk('ls').first.lines, 'the setting is not an item'
 
-    other = { 'VAULT_HOST' => 'Home Server' }
-    out, err, code = run_yk('parent', env: other)
+    assert_equal 0, run_yk('parent', '--area', 'personal', env: SERVER)[2]
+    _, err, code = run_yk('parent', '--area', 'personal')
     refute_equal 0, code
-    assert_includes out, 'this machine: home-server'
-    assert_match(/oyakata runs on test-mac/, err)
+    assert_match(/personal runs on home-server/, err)
+    assert_match(/-home-server\z/, add('From the server', env: SERVER))
+  end
 
-    parent_elsewhere = AGENT.merge(other, 'HC_TERMINAL_ID' => 'p1', 'FAKE_HC_LABELS' => '{"oyakata.parent":"1"}')
-    proposal = add('Proposal', env: AGENT)
-    refute_equal 0, run_yk('note', '--from', 'oyakata', proposal, 'x', env: parent_elsewhere)[2]
-    refute_equal 0, run_yk('set', proposal, 'status=todo', env: parent_elsewhere)[2]
-    assert_match(/-home-server\z/, add('From the server', env: other))
+  def test_the_area_comes_from_the_repository_owner_or_is_left_for_sorting
+    run_yk('parent', '--claim', '--area', 'personal')
+    write_owners(work: ['Acme-Corp'], personal: ['asonas'])
+    work = add('--repo', 'acme-corp/billing', 'Fix invoices')
+    hobby = add('--repo', 'asonas/skills', 'Tidy README')
+    unknown = add('--repo', 'someone/lib', 'Read the code')
+    loose = add('Think about the talk')
+    told = add('--area', 'work', 'Prepare the talk')
+    assert_equal %w[work personal unsorted unsorted work], [work, hobby, unknown, loose, told].map { |id| item(id).first['area'] }
+    assert_equal [loose, unknown].sort, run_yk('ls', '--area', 'unsorted').first.lines.map { |l| l.split("\t").first }.sort
+    refute_equal 0, run_yk('add', '--area', 'hobby', 'x')[2]
+  end
+
+  def test_a_parent_handles_only_its_areas_and_the_personal_parent_sorts
+    run_yk('parent', '--claim', '--area', 'work')
+    run_yk('parent', '--claim', '--area', 'personal', env: SERVER)
+    work_parent = AGENT.merge(LABELLED)
+    home_parent = AGENT.merge(LABELLED, SERVER)
+    work = add('--area', 'work', 'Fix invoices')
+    hobby = add('--area', 'personal', 'Tidy README')
+    loose = add('Think about the talk')
+
+    refute_equal 0, run_yk('set', hobby, 'status=doing', env: work_parent)[2]
+    refute_equal 0, run_yk('note', '--from', 'oyakata', loose, 'x', env: work_parent)[2], 'only the personal parent sorts'
+    refute_equal 0, run_yk('done', work, env: home_parent)[2]
+    assert_equal 0, run_yk('set', loose, 'area=work', env: home_parent)[2]
+    assert_equal 'work', item(loose).first['area']
+    assert_equal 0, run_yk('set', loose, 'status=doing', env: work_parent)[2]
+    refute_equal 0, run_yk('set', loose, 'area=hobby')[2]
+  end
+
+  def test_items_for_a_parent_on_another_machine_are_not_sent_to_this_one
+    run_yk('parent', '--claim', '--area', 'personal', env: SERVER)
+    _, err, code = run_yk('add', 'Think about the talk', env: ONE_PARENT)
+    assert_equal 0, code
+    assert_match(/personal parent runs on home-server/, err)
+    assert_empty sends
+    add('--area', 'work', 'Fix invoices', env: ONE_PARENT)
+    assert_equal 1, sends.size, 'work has no parent yet, so the local one hears about it'
   end
 
   def test_japanese_items_work_without_a_locale
@@ -129,7 +182,7 @@ class YarukotoTest < Minitest::Test
     refute_equal 0, code, 'a labelled terminal is not the parent until a machine is set'
     assert_match(/parent machine/, err)
 
-    assert_equal 0, run_yk('parent', '--claim')[2]
+    assert_equal 0, run_yk('parent', '--claim', '--area', 'personal')[2]
     id = add('--from', 'oyakata', 'Split the request', env: parent)
     assert_equal %w[oyakata todo p1], item(id).first.values_at('from', 'status', 'terminal')
     assert_empty sends, 'oyakata does not notify itself'
