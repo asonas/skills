@@ -119,6 +119,8 @@ Read: $VAULT_DIR/daily/YYYY-MM-DD.md
 
 存在しなければ作成する。Write ツールで `$VAULT_DIR/daily/YYYY-MM-DD.md` に直接書き出す（Obsidian はファイルシステムの変更を自動検知する）。`obsidian create` を使う場合は **`vault=asonas` を必ず指定**する。
 
+todayはどのマシンでも実行され、daily noteはObsidian Syncで共有される。Step 2〜3の間に他のマシンのdaily noteが同期されて届くことがあるため、書き出す直前にもう一度存在を確認する。届いていれば作成せず、下のフォーマットのうち欠けている見出しの区画だけを足し、既存の内容は書き換えない。同期の前に2台で作成した場合は、Syncが先に届いた版を残し、手元の版は消える。その場合はObsidianのファイルの復元で取り戻せると伝える。
+
 Daily note format:
 **IMPORTANT: `# YYYY-MM-DD` のようなh1ヘッディングは絶対に含めないこと。** Obsidianではファイル名がタイトルになるため重複する。ノートは最初のセクション見出しから始める。
 
