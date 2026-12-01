@@ -99,10 +99,10 @@ module Yarukoto
   # before Sync shows the other's claim, so the parent runs on one machine,
   # named in the store, and IDs carry the machine that created them.
   def host
-    name = ENV['YARUKOTO_HOST'].to_s
+    name = ENV['VAULT_HOST'].to_s
     name = Socket.gethostname.split('.').first.to_s if name.empty?
     name = name.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
-    raise Error, "cannot tell this machine's name; set YARUKOTO_HOST" if name.empty?
+    raise Error, "cannot tell this machine's name; set VAULT_HOST" if name.empty?
 
     name
   end
@@ -413,7 +413,7 @@ module Yarukoto
     Sources: #{SOURCES.join(', ')}. Inside an agent the source is always agent,
     and the item starts as proposed until asonas or oyakata accepts it.
     Items live in <asonas vault>/yarukoto (YARUKOTO_DIR overrides). IDs carry
-    the machine name (YARUKOTO_HOST overrides the host name).
+    the machine name (VAULT_HOST overrides the host name).
   TEXT
 
   def main(argv)

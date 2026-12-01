@@ -17,7 +17,7 @@ description: CodexとClaude Codeの会話をObsidianのconversations/へ原文�
 ## 保存する内容
 
 - 通常は `conversations/<agent>-<session-id>.md` に1原本1ファイル。同じセッションIDの別原本がある場合は、後続の原本にファイル名由来の安定した識別子を付けて別ファイルに保存する。日付を跨いでも同じファイルを更新する。サブディレクトリは増やさない。
-- `conversations/` はObsidian Syncで全マシンに共有される。各マシンは自分の原本だけを保存し、frontmatterの `host` に原本のあるマシン名を記録する。他のマシンのファイルには触れない。継続回収の開始日とロックは同期されない `.agent-state/` にあるため、新しいマシンでは初回の承認からやり直す。
+- `conversations/` はObsidian Syncで全マシンに共有される。各マシンは自分の原本だけを保存し、frontmatterの `host` に原本のあるマシン名を記録する。マシン名はホスト名から作り、`VAULT_HOST` で上書きできる（yarukoto・activities と共通）。他のマシンのファイルには触れない。継続回収の開始日とロックは同期されない `.agent-state/` にあるため、新しいマシンでは初回の承認からやり直す。
 - user / assistant のテキストを発言者・JST時刻・原本パス・行番号付きで保存する。本文は引用ブロックで囲み、言い換え・要約・「合意した」といった判定は加えない。
 - ツール入出力、reasoning、システム指示、識別できる注入コンテキストは除外する。画像などは省略表示と原本の行番号を残す。Markdownだけで完全なセッション復元や成果確認ができるとは言わない。
   - Codex: `response_item` の会話本文だけを採用し、重複する `event_msg` は採用しない。

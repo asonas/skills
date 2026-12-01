@@ -62,6 +62,12 @@ class ClaudeConversationImportTest < Minitest::Test
     success('--session', ID, '--apply')
     expected = Socket.gethostname.split('.').first.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
     assert_includes File.read(note), "\nhost: #{JSON.generate(expected)}\n"
+
+    # The override yarukoto and activities also read.
+    @env['VAULT_HOST'] = 'Home Server'
+    write_session(human('こんにちは') + human('もう一度', time: '2026-11-06T09:01:00Z'))
+    success('--session', ID, '--apply')
+    assert_includes File.read(note), "\nhost: \"home-server\"\n"
   end
 
   def test_keeps_human_and_assistant_text_only

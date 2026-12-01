@@ -98,7 +98,7 @@ If it doesn't exist, ask the user whether to (a) create today's note and append,
 
 ユーザーの依頼文、計画、アシスタントの「実装した」という発言、ツール呼び出しだけでは完了扱いにしない。失敗や未解決事項がある場合は、後続の成功証拠で解消されたことを確認できない限り残す。取得できた履歴が一部だけの場合、「当日の全作業」ではなく「取得できた記録の範囲」と明示する。
 
-wrapupはどのマシンでも実行される。`conversations/` には他のマシンの会話も同期されているが、元のJSONLはそのマシンにしかない。frontmatterの `host` が今のマシンと違う会話（`host` が無ければ、`source` のパスがこのマシンに無い会話）は、話した内容と未解決の問いを日報候補にし、成果は「<host>での作業、未確認」と書く。そのマシンでwrapupを実行すれば確認できると添える。
+wrapupはどのマシンでも実行される。`conversations/` には他のマシンの会話も同期されているが、元のJSONLはそのマシンにしかない。frontmatterの `host` が今のマシン（`yarukoto parent` が `this machine:` に示す名前）と違う会話（`host` が無ければ、`source` のパスがこのマシンに無い会話）は、話した内容と未解決の問いを日報候補にし、成果は「<host>での作業、未確認」と書く。そのマシンでwrapupを実行すれば確認できると添える。
 
 #### Claude Code履歴
 

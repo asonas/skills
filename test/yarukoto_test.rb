@@ -30,7 +30,7 @@ class YarukotoTest < Minitest::Test
     @env = {
       'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'FAKE_HC_LOG' => @log,
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
-      'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'YARUKOTO_HOST' => 'test-mac'
+      'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac'
     }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
   end
@@ -82,7 +82,7 @@ class YarukotoTest < Minitest::Test
     assert_equal({ 'oyakata_host' => 'test-mac' }, YAML.safe_load(File.read(File.join(@store, 'yarukoto-config.md')).split(/^---$\n/, 3)[1]))
     assert_equal [], run_yk('ls').first.lines, 'the setting is not an item'
 
-    other = { 'YARUKOTO_HOST' => 'Home Server' }
+    other = { 'VAULT_HOST' => 'Home Server' }
     out, err, code = run_yk('parent', env: other)
     refute_equal 0, code
     assert_includes out, 'this machine: home-server'

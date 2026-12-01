@@ -18,10 +18,16 @@ require_relative '../../obsidian-vault/scripts/resolve-vault'
 module ConversationImport
   module_function
 
-  # The machine whose JSONL backs a note. Same naming as yarukoto and
-  # activities, so one machine has one name across the vault.
+  # The machine whose JSONL backs a note. yarukoto and activities read the
+  # same VAULT_HOST and normalize the same way, so a machine has one name
+  # across the vault.
   def host
-    Socket.gethostname.split('.').first.to_s.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
+    name = ENV['VAULT_HOST'].to_s
+    name = Socket.gethostname.split('.').first.to_s if name.empty?
+    name = name.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-+|-+\z/, '')
+    raise "cannot tell this machine's name; set VAULT_HOST" if name.empty?
+
+    name
   end
 
   def quote(part)
