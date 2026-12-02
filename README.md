@@ -36,6 +36,7 @@ herdr-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
 - `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals that only asonas or the parent session can accept.
+- `owner: asonas` marks tasks for asonas to do personally; oyakata leaves them to asonas. `yarukoto things-sync` syncs these tasks with Things 3 only for this machine's assigned areas.
 - `oyakata` is a Claude Code session that asonas runs through `/loop`. Each call is one round: it hands repository tasks to leads, answers read-only tasks itself, and records results on the items. Notices make a long loop interval sufficient.
 - Items reach every machine through Obsidian Sync, so any machine may add them, and item IDs carry the machine name.
 - Items belong to an area, `work` or `personal`, and each area has one `oyakata` on the machine that holds its repositories, registered with `yarukoto parent --claim --area`. Two parents of one area would pick up the same task before Sync shows the other's claim.

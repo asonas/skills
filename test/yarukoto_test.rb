@@ -6,6 +6,8 @@ require 'fileutils'
 require 'open3'
 require 'yaml'
 require 'date'
+require 'json'
+require 'rbconfig'
 
 # Runs the yarukoto entry script against a temporary store and a fake hc.
 class YarukotoTest < Minitest::Test
@@ -27,8 +29,42 @@ class YarukotoTest < Minitest::Test
       esac
     SH
     FileUtils.chmod(0o755, File.join(bin, 'hc'))
+    @osa_log = File.join(@root, 'osa.log')
+    @things = File.join(@root, 'things')
+    FileUtils.mkdir_p(@things)
+    File.write(File.join(bin, 'osascript'), "#!#{RbConfig.ruby}\n" + <<~'RUBY')
+      STDIN.read
+      abort 'expected -' unless ARGV.shift == '-'
+      File.open(ENV.fetch('FAKE_OSA_LOG'), 'ab') { |f| f.write(ARGV.join("\0") + "\0\x1e") }
+      op, *args = ARGV
+      abort 'fake failure' if ENV['FAKE_OSA_FAIL'] == op
+      dir = ENV.fetch('FAKE_THINGS')
+      if op == 'create'
+        id = "T#{Dir.children(dir).size + 1}"
+        area, title, notes, due = args
+        File.write(File.join(dir, id), ['open', title, due, area].join("\t"))
+        puts id
+      else
+        path = File.join(dir, args[0])
+        if !File.exist?(path)
+          puts 'missing'
+          exit
+        end
+        row = File.read(path).split("\t", -1)
+        case op
+        when 'status' then puts row.first(3).join("\t")
+        when 'update' then row[1, 2] = args[1, 2]
+        when 'complete' then row[0] = 'completed'
+        when 'cancel' then row[0] = 'canceled'
+        else abort 'unknown operation'
+        end
+        File.write(path, row.join("\t")) unless op == 'status'
+      end
+    RUBY
+    FileUtils.chmod(0o755, File.join(bin, 'osascript'))
     @env = {
       'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'FAKE_HC_LOG' => @log,
+      'FAKE_OSA_LOG' => @osa_log, 'FAKE_THINGS' => @things,
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
       'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac'
     }
@@ -268,5 +304,209 @@ class YarukotoTest < Minitest::Test
     ids = results.map { |out, _, _| out[/^id: (\S+)/, 1] }
     assert_equal 6, ids.uniq.size
     assert_equal 6, Dir.glob(File.join(@store, 'yk-*.md')).size
+  end
+
+  def osa_calls
+    File.exist?(@osa_log) ? File.read(@osa_log).split("\x1e").map { |s| s.split("\0", -1)[0...-1] } : []
+  end
+
+  def owned(title = '本人の作業', area: 'work', **kw)
+    add('--owner', 'asonas', '--area', area, title, **kw)
+  end
+
+  def claim(*areas)
+    areas.each { |a| assert_equal 0, run_yk('parent', '--claim', '--area', a)[2] }
+  end
+
+  def sync(*args, **kw)
+    out, err, code = run_yk('things-sync', *args, **kw)
+    assert_equal 0, code, err
+    [out, err]
+  end
+
+  def linked(state: 'open', status: 'todo', title: '本人の作業', due: '')
+    id = owned(title)
+    tid = "T#{Dir.children(@things).size + 1}"
+    File.write(File.join(@things, tid), [state, title, due, '仕事'].join("\t"))
+    assert_equal 0, run_yk('set', id, "things_id=#{tid}", "status=#{status}")[2]
+    [id, tid]
+  end
+
+  def test_owner_can_be_added_set_removed_and_listed_but_unknown_owners_are_rejected
+    id = owned
+    assert_equal 'asonas', item(id).first['owner']
+    assert_equal 'asonas', JSON.parse(run_yk('ls', '--json').first).first['owner']
+    assert_equal 0, run_yk('set', id, 'owner=')[2]
+    refute item(id).first.key?('owner')
+    assert_equal 0, run_yk('set', id, 'owner=asonas')[2]
+    refute_equal 0, run_yk('set', id, 'owner=other')[2]
+    refute_equal 0, run_yk('add', '--owner', 'other', 'x')[2]
+    refute_equal 0, run_yk('add', '--owner', '', 'x')[2]
+  end
+
+  def test_sync_creates_only_owned_open_tasks_with_area_due_notes_and_link
+    claim('work', 'personal')
+    body = "一行目\n\n二行目\n三行目\n四行目\n五行目\n六行目\n\n## やりとり\n秘密の会話"
+    work = add('--owner', 'asonas', '--area', 'work', '--due', '2026-12-24', '--body', body, '仕事の作業')
+    personal = owned('個人の作業', area: 'personal')
+    excluded = [add('--area', 'work', 'Ownerなし'), add('--owner', 'asonas', '--area', 'work', '--kind', 'habit', '習慣'),
+                owned('提案', env: AGENT), owned('未分類', area: 'personal')]
+    run_yk('set', excluded.last, 'area=work', 'status=done')
+    sync
+    creates = osa_calls.select { |c| c[0] == 'create' }
+    assert_equal 2, creates.size
+    c = creates.find { |r| r[2] == '仕事の作業' }
+    assert_equal ['create', '仕事', '仕事の作業', "一行目\n二行目\n三行目\n四行目\n五行目\n\nobsidian://open?vault=asonas&file=yarukoto/#{work}", '2026-12-24'], c
+    assert_equal '個人', creates.find { |r| r[2] == '個人の作業' }[1]
+    [work, personal].each { |id| assert_match(/\AT\d+\z/, item(id).first['things_id']) }
+    excluded.each { |id| refute item(id).first.key?('things_id') }
+    assert JSON.parse(run_yk('ls', '--json').first).find { |r| r['id'] == work }['things_id']
+    sync
+    assert_equal 2, osa_calls.count { |c| c[0] == 'create' }
+  end
+
+  def test_things_completion_and_cancellation_are_recorded_as_asonas_without_notification
+    claim('work')
+    done, = linked(state: 'completed')
+    dropped, = linked(state: 'canceled')
+    before = sends
+    sync(env: AGENT)
+    assert_equal 'done', item(done).first['status']
+    assert_match(/^- .* asonas: Things で完了$/, item(done).last)
+    assert_equal 'dropped', item(dropped).first['status']
+    assert_includes item(dropped).last, 'asonas: Things で取り消し'
+    assert_equal before, sends
+    text = item(done).last
+    sync
+    assert_equal text, item(done).last
+  end
+
+  def test_local_finished_statuses_complete_or_cancel_things_and_leave_closed_things_alone
+    claim('work')
+    _, complete = linked(status: 'done')
+    _, cancel = linked(status: 'dropped')
+    _, closed = linked(status: 'done', state: 'canceled')
+    sync
+    assert_equal 'completed', File.read(File.join(@things, complete)).split("\t")[0]
+    assert_equal 'canceled', File.read(File.join(@things, cancel)).split("\t")[0]
+    assert_equal 'canceled', File.read(File.join(@things, closed)).split("\t")[0]
+    assert_equal 1, osa_calls.count { |c| c[0] == 'complete' }
+    assert_equal 1, osa_calls.count { |c| c[0] == 'cancel' }
+  end
+
+  def test_local_title_and_due_are_authoritative_including_clearing_due
+    claim('work')
+    id, tid = linked
+    run_yk('set', id, 'title=変更した題名', 'due=2026-12-25')
+    sync
+    assert_equal ['open', '変更した題名', '2026-12-25', '仕事'], File.read(File.join(@things, tid)).split("\t", -1)
+    run_yk('set', id, 'due=')
+    sync
+    assert_equal '', File.read(File.join(@things, tid)).split("\t", -1)[2]
+  end
+
+  def test_sync_limits_areas_to_this_machine_and_requires_a_responsibility
+    _, err, code = run_yk('things-sync')
+    assert_equal 1, code
+    assert_includes err, 'this machine runs no area'
+    claim('work')
+    work = owned
+    personal = owned('個人', area: 'personal')
+    unsorted = add('--owner', 'asonas', '未分類')
+    assert_equal 1, run_yk('things-sync', '--area', 'personal')[2]
+    assert_empty osa_calls
+    sync('--area', 'work')
+    assert item(work).first['things_id']
+    [personal, unsorted].each { |id| refute item(id).first.key?('things_id') }
+    assert_equal 1, osa_calls.size
+  end
+
+  def test_dry_run_changes_neither_store_nor_things_and_calls_only_status
+    claim('work')
+    owned
+    id, = linked
+    run_yk('set', id, 'title=変更')
+    linked(status: 'done')
+    linked(status: 'dropped')
+    linked(state: 'completed')
+    before = Dir.glob(File.join(@store, '*')).to_h { |p| [p, File.binread(p)] }
+    things = Dir.children(@things).to_h { |n| [n, File.binread(File.join(@things, n))] }
+    out, = sync('--dry-run')
+    %w[create update complete cancel].each { |op| assert_includes out, "would #{op}" }
+    assert_includes out, 'would set done'
+    assert_equal before, Dir.glob(File.join(@store, '*')).to_h { |p| [p, File.binread(p)] }
+    assert_equal things, Dir.children(@things).to_h { |n| [n, File.binread(File.join(@things, n))] }
+    assert osa_calls.all? { |c| c[0] == 'status' }
+  end
+
+  def test_missing_things_warns_without_changing_the_item
+    claim('work')
+    id = owned
+    run_yk('set', id, 'things_id=deleted')
+    before = item(id).last
+    _, err = sync
+    assert_includes err, "yarukoto: warning: #{id}: Things to do deleted not found"
+    assert_equal before, item(id).last
+  end
+
+  def test_custom_area_names_and_unreadable_items
+    claim('work')
+    path = File.join(@store, 'yarukoto-config.md')
+    File.write(path, YAML.dump(config.merge('things_areas' => { 'work' => '勤務先' })) + "---\n")
+    owned
+    File.write(File.join(@store, 'yk-broken.md'), 'broken')
+    _, err = sync
+    assert_includes err, 'skipped unreadable item yk-broken.md'
+    assert_equal '勤務先', osa_calls.first[1]
+  end
+
+  def test_osascript_failures_warn_continue_and_exit_unsuccessfully
+    claim('work')
+    first = owned('失敗1')
+    second = owned('失敗2')
+    _, err, code = run_yk('things-sync', env: { 'FAKE_OSA_FAIL' => 'create' })
+    assert_equal 1, code
+    [first, second].each do |id|
+      assert_includes err, "warning: #{id}: osascript create failed"
+      refute item(id).first.key?('things_id')
+    end
+    assert_equal 2, osa_calls.size
+  end
+
+  def test_sync_lock_skips_a_second_run_without_contacting_things
+    claim('work')
+    owned
+    File.open(File.join(@env['YARUKOTO_STATE'], 'things-sync.lock'), 'w') do |f|
+      f.flock(File::LOCK_EX)
+      _, err = sync
+      assert_includes err, 'yarukoto: things-sync is already running'
+      assert_empty osa_calls
+    end
+  end
+
+  def test_area_filter_leaves_other_owned_areas_and_linked_proposals_untouched
+    claim('work', 'personal')
+    work = owned
+    personal = owned('個人', area: 'personal')
+    proposal, tid = linked(status: 'proposed', state: 'completed')
+    before = item(proposal).last
+    sync('--area', 'work')
+    assert item(work).first['things_id']
+    refute item(personal).first.key?('things_id')
+    assert_equal before, item(proposal).last
+    refute osa_calls.any? { |c| c[1] == tid }
+  end
+
+  def test_waiting_and_doing_tasks_are_created_and_terminal_statuses_without_ids_are_not
+    claim('work')
+    ids = %w[waiting doing done dropped].to_h do |status|
+      id = owned(status)
+      assert_equal 0, run_yk('set', id, "status=#{status}")[2]
+      [status, id]
+    end
+    sync
+    %w[waiting doing].each { |s| assert item(ids[s]).first['things_id'] }
+    %w[done dropped].each { |s| refute item(ids[s]).first.key?('things_id') }
+    assert_equal 2, osa_calls.size
   end
 end

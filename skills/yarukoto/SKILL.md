@@ -23,6 +23,15 @@ ID、frontmatter の形式、同時に書く時のロック、エージェント
 - `habit`: asonas の習慣。`cycle` が `daily` か `weekly` で、`yarukoto done` でその日・その週が済みになる。
 - `read-later`: asonas が後で読むもの。`url` を持つ。
 
+`owner: asonas` は asonas 本人がやる作業の印。親方はリードに振り分けず、代わりにやらない。
+asonas に頼まれた作業が asonas 本人のものなら、追加時に `--owner asonas` を付ける。
+既存の項目は `yarukoto set <id> owner=asonas` で付け、`owner=` で外す。
+
+`yarukoto things-sync [--dry-run] [--area A]` は、このマシンが受け持つ area の `owner: asonas` の task を Things 3 と同期する。
+受け入れ済みの開いた項目を作り、題名・期日は yarukoto から、完了・取り消しは双方から反映する。proposed と unsorted は対象外。
+Things の項目を消しても yarukoto は変わらず、警告だけを出す。`things_id` が対応を持つ。
+Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の `things_areas` で変更できる。
+
 状態は `proposed`（受け入れ待ちの提案）、`todo`、`doing`（リードが作業中）、`waiting`（asonas の判断待ち）、
 `done`、`dropped`。習慣は閉じず、`ls` が今日・今週の済みかどうかを `done` / `todo` で示す。
 

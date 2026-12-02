@@ -25,14 +25,15 @@ module Yarukoto
   STATUSES = %w[proposed todo doing waiting done dropped].freeze
   CYCLES = %w[daily weekly].freeze
   SOURCES = %w[asonas muse herdr agent oyakata].freeze
+  OWNERS = %w[asonas].freeze
   # Each area has its own oyakata on the machine that holds its
   # repositories. Unsorted items are sorted by the personal parent, which
   # stays awake on the home server.
   AREAS = %w[work personal].freeze
   UNSORTED = 'unsorted'
   SORTING_AREA = 'personal'
-  SETTABLE = %w[title status area repo lead url cycle due].freeze
-  KEY_ORDER = %w[id kind area title status from terminal repo lead url cycle last_done due created updated].freeze
+  SETTABLE = %w[title status area repo lead url cycle due owner things_id].freeze
+  KEY_ORDER = %w[id kind area title status from owner terminal repo lead url cycle last_done due things_id created updated].freeze
   # yk-<date>-<time>-<machine>[-n]. Older items have no machine part.
   ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-[a-z0-9]+)*\z/
   PARENT_LABEL = 'oyakata.parent=1'
@@ -288,6 +289,7 @@ module Yarukoto
       o.on('--kind KIND') { |v| opts[:kind] = v }
       o.on('--area AREA', 'work or personal; inferred from --repo when omitted') { |v| opts[:area] = v }
       o.on('--from SOURCE') { |v| opts[:from] = v }
+      o.on('--owner OWNER') { |v| opts[:owner] = v }
       o.on('--repo REPO') { |v| opts[:repo] = v }
       o.on('--url URL') { |v| opts[:url] = v }
       o.on('--cycle CYCLE') { |v| opts[:cycle] = v }
@@ -297,6 +299,7 @@ module Yarukoto
     rest = parser.parse(argv)
     raise Error, 'add needs exactly one title' unless rest.size == 1 && !rest.first.strip.empty?
     raise Error, "unknown kind: #{opts[:kind]} (#{KINDS.join(', ')})" unless KINDS.include?(opts[:kind])
+    raise Error, "unknown owner: #{opts[:owner]}" if opts[:owner] && !OWNERS.include?(opts[:owner])
 
     cycle = opts[:cycle] || (opts[:kind] == 'habit' ? 'daily' : nil)
     raise Error, "unknown cycle: #{cycle} (#{CYCLES.join(', ')})" if cycle && !CYCLES.include?(cycle)
@@ -310,6 +313,7 @@ module Yarukoto
     data = {
       'kind' => opts[:kind], 'area' => opts[:area] || classify(opts[:repo]), 'title' => rest.first.strip,
       'status' => from == 'agent' ? 'proposed' : 'todo', 'from' => from,
+      'owner' => opts[:owner],
       'terminal' => terminal.empty? ? nil : terminal,
       'repo' => opts[:repo], 'url' => opts[:url], 'cycle' => cycle, 'due' => opts[:due],
       'created' => now, 'updated' => now
@@ -377,6 +381,7 @@ module Yarukoto
       raise Error, "cannot set #{key} (#{SETTABLE.join(', ')})" unless SETTABLE.include?(key)
       raise Error, "unknown status: #{value} (#{STATUSES.join(', ')})" if key == 'status' && !STATUSES.include?(value)
       raise Error, "unknown cycle: #{value}" if key == 'cycle' && !value.empty? && !CYCLES.include?(value)
+      raise Error, "unknown owner: #{value}" if key == 'owner' && !value.empty? && !OWNERS.include?(value)
       raise Error, 'title cannot be empty' if key == 'title' && value.strip.empty?
       raise Error, "unknown area: #{value} (#{AREAS.join(', ')})" if key == 'area' && !AREAS.include?(value)
 
@@ -465,6 +470,7 @@ module Yarukoto
 
     oyakata_hosts: the machine that runs oyakata for each area. Set with yarukoto parent --claim --area AREA.
     repo_owners: repository owners (GitHub user or organisation) whose items belong to each area. Edit by hand.
+    things_areas: area => Things area name; defaults are work: 仕事 and personal: 個人. Edit by hand.
     Items whose area cannot be told are added as unsorted, and the personal parent sorts them.
   TEXT
 
@@ -482,17 +488,184 @@ module Yarukoto
     end
   end
 
+  THINGS_SCRIPT = <<~'APPLESCRIPT'
+    on isoDate(s)
+      set d to current date
+      set day of d to 1
+      set year of d to (text 1 thru 4 of s) as integer
+      set month of d to (text 6 thru 7 of s) as integer
+      set day of d to (text 9 thru 10 of s) as integer
+      set time of d to 0
+      return d
+    end isoDate
+
+    on dateText(d)
+      if d is missing value then return ""
+      set m to "0" & ((month of d as integer) as text)
+      set n to "0" & ((day of d) as text)
+      return ((year of d) as text) & "-" & (text -2 thru -1 of m) & "-" & (text -2 thru -1 of n)
+    end dateText
+
+    on run argv
+      set op to item 1 of argv
+      tell application id "com.culturedcode.ThingsMac"
+        if op is "create" then
+          set areaName to item 2 of argv
+          if not (exists area areaName) then make new area with properties {name:areaName}
+          set t to make new to do with properties {name:item 3 of argv, notes:item 4 of argv} at end of area areaName
+          if item 5 of argv is not "" then set due date of t to my isoDate(item 5 of argv)
+          return id of t
+        end if
+        set tid to item 2 of argv
+        if op is "status" then
+          if not (exists to do id tid) then return "missing"
+          if tid is in (id of to dos of list id "TMTrashListSource") then return "missing"
+          set t to to do id tid
+          set state to "open"
+          if status of t is completed then set state to "completed"
+          if status of t is canceled then set state to "canceled"
+          return state & tab & name of t & tab & my dateText(due date of t)
+        end if
+        set t to to do id tid
+        if op is "update" then
+          set name of t to item 3 of argv
+          if item 4 of argv is "" then
+            set due date of t to missing value
+          else
+            set due date of t to my isoDate(item 4 of argv)
+          end if
+        else if op is "complete" then
+          set status of t to completed
+        else if op is "cancel" then
+          set status of t to canceled
+        end if
+        return ""
+      end tell
+    end run
+  APPLESCRIPT
+
+  def things_call(op, *args)
+    out, err, status = Open3.capture3('osascript', '-', op, *args, stdin_data: THINGS_SCRIPT)
+    raise Error, "osascript #{op} failed: #{err.strip}" unless status.success?
+
+    out.chomp
+  rescue SystemCallError => e
+    raise Error, "osascript #{op} failed: #{e.message}"
+  end
+
+  def things_sync(argv)
+    dry = false
+    area = nil
+    rest = OptionParser.new do |o|
+      o.on('--dry-run') { dry = true }
+      o.on('--area AREA') { |v| area = v }
+    end.parse(argv)
+    raise Error, 'things-sync takes only --dry-run and --area' unless rest.empty?
+
+    areas = area ? my_areas & [area] : my_areas
+    raise Error, 'this machine runs no area requested for things-sync' if areas.empty?
+
+    FileUtils.mkdir_p(state_dir)
+    File.open(File.join(state_dir, 'things-sync.lock'), File::RDWR | File::CREAT, 0o600) do |lock|
+      unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+        warn 'yarukoto: things-sync is already running'
+        return
+      end
+      names = { 'work' => '仕事', 'personal' => '個人' }
+      overrides = config['things_areas']
+      names.merge!(overrides) if overrides.is_a?(Hash)
+      failed = false
+      Dir.glob(File.join(store_dir, 'yk-*.md')).sort.each do |path|
+        begin
+          data, body = parse(File.read(path))
+        rescue Error, Psych::Exception, SystemCallError
+          warn "yarukoto: warning: skipped unreadable item #{File.basename(path)}"
+          next
+        end
+        next unless data['owner'] == 'asonas' && data['kind'] == 'task' && areas.include?(area_of(data))
+
+        id = File.basename(path, '.md')
+        begin
+          sync_thing(id, data, body, names, dry)
+        rescue Error, Psych::Exception, SystemCallError => e
+          warn "yarukoto: warning: #{id}: #{e.message}"
+          failed = true
+        end
+      end
+      raise Error, 'things-sync failed for one or more items' if failed
+    end
+  end
+
+  def sync_thing(id, data, body, names, dry)
+    return if data['status'] == 'proposed'
+
+    tid = data['things_id'].to_s
+    open = %w[todo waiting doing].include?(data['status'])
+    if tid.empty?
+      return unless open
+      return puts("#{id}: would create in Things") if dry
+
+      notes = body.split(NOTES_HEADING, 2).first.lines.map(&:chomp).reject { |l| l.strip.empty? }.first(5).join("\n")
+      notes += "\n\nobsidian://open?vault=asonas&file=yarukoto/#{id}"
+      tid = things_call('create', names.fetch(area_of(data)), data['title'], notes, data['due'].to_s)
+      raise Error, 'osascript create returned no id' if tid.empty?
+
+      locked do
+        current, text = load(id)
+        current['things_id'] = tid
+        current['updated'] = now
+        write(id, current, text)
+      end
+      return puts("#{id}: created in Things (#{tid})")
+    end
+
+    state, title, due = things_call('status', tid).split("\t", 3)
+    if state == 'missing'
+      return warn("yarukoto: warning: #{id}: Things to do #{tid} not found")
+    end
+    if open && %w[completed canceled].include?(state)
+      target = state == 'completed' ? 'done' : 'dropped'
+      return puts("#{id}: would set #{target} from Things") if dry
+
+      locked do
+        current, text = load(id)
+        next unless current['things_id'] == tid && current['owner'] == 'asonas' && current['kind'] == 'task' && current['area'] == data['area'] && %w[todo waiting doing].include?(current['status'])
+
+        text = "#{text.chomp}\n\n#{NOTES_HEADING}\n" unless text.include?(NOTES_HEADING)
+        message = state == 'completed' ? 'Things で完了' : 'Things で取り消し'
+        current['status'] = target
+        current['updated'] = now
+        write(id, current, "#{text.chomp}\n- #{Time.now.strftime('%Y-%m-%d %H:%M')} asonas: #{message}\n")
+      end
+      puts "#{id}: #{target} from Things"
+    elsif state == 'open'
+      op, args = if open && (title != data['title'] || due.to_s != data['due'].to_s)
+                   ['update', [tid, data['title'], data['due'].to_s]]
+                 elsif data['status'] == 'done'
+                   ['complete', [tid]]
+                 elsif data['status'] == 'dropped'
+                   ['cancel', [tid]]
+                 end
+      return unless op
+      return puts("#{id}: would #{op} in Things") if dry
+
+      things_call(op, *args)
+      puts "#{id}: #{op} in Things"
+    end
+  end
+
   USAGE = <<~TEXT
     Usage:
       yarukoto add [--kind task|habit|read-later] [--area work|personal] [--from SOURCE]
                    [--repo R] [--url U] [--cycle daily|weekly] [--due YYYY-MM-DD]
-                   [--body TEXT|-] <title>
+                   [--owner asonas] [--body TEXT|-] <title>
       yarukoto ls [--kind K] [--area a1,a2] [--status s1,s2] [--all] [--json]
       yarukoto show <id>
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto note [--from SOURCE] <id> <text>
       yarukoto parent [--area A] [--claim]  fails unless this machine runs oyakata
+      yarukoto things-sync [--dry-run] [--area A]  sync owned tasks in this machine's areas
 
     Without --area, the area comes from the --repo owner (repo_owners in
     yarukoto-config.md); otherwise the item is unsorted and the personal
@@ -513,6 +686,7 @@ module Yarukoto
     when 'done' then done(rest)
     when 'note' then note(rest)
     when 'parent' then parent(rest)
+    when 'things-sync' then things_sync(rest)
     when '-h', '--help', 'help' then puts USAGE
     else
       warn USAGE
