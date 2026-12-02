@@ -45,6 +45,7 @@ mise exec -- ruby <skill-dir>/scripts/place-attachment.rb asonas <vault-relative
 
 ## ツール選択方針
 
+- asonas・ason.as の Vault を読み書きするときは、Obsidian 公式の `obsidian-cli` スキルより、この節の方針を優先する。Obsidian Flavored Markdown・Bases・Canvas の書式は、公式の `obsidian-markdown`・`obsidian-bases`・`json-canvas` スキルを参照してよい
 - **読み取り（read）は Read ツールで絶対パスを直読することを第一選択とする**。`$VAULT_DIR/<path>` を Read で開く。`obsidian read` / `obsidian daily:read` は **使わない**
   - 理由: `obsidian` CLI は Obsidian GUI 本体（Electron バイナリ）そのもので、GUI が起動していない瞬間に呼ぶと本体をヘッドレスで冷間起動しようとしてハングする（2026-07-08 に再現確認: exit 124、stderr に `IMKCFRunLoopWakeUpReliable` エラー）。GUI 起動中なら 0.25 秒で返るが、閉じている保証がないため read には使わない
 - **書き込み（create / append）も Write / Edit ツールで絶対パスを直接編集することを推奨する**。`obsidian create` / `obsidian append` も同じ理由でハングし得る。Obsidian はファイルシステムの変更を自動検知するため、直接書けば GUI にも反映される
