@@ -27,7 +27,7 @@ ruby <skill-dir>/scripts/meet-notes-sync.rb install
     Claude Code が書き出しをファイルに保存するので、スクリプトはそのファイルをそのまま写す。モデルは原本を打ち直さない。
   - 提案: `yarukoto_reviewed: false` のノートごとに、メモの部分（文字起こしを除く）と work の既存項目（閉じたものを含む）を渡し、
     藤原裕也が担当のものと、まだ決まっていない藤原裕也の判断だけを `yarukoto add` させる。
-    エージェントからの追加なので項目は `proposed` になり、asonas が受け入れるまで親方は着手しない。
+    エージェントからの追加なので項目は `proposed` になる。asonas 本人がする事なので、親方は自分で受け入れず asonas に伝える。
 - 保存先は `<asonas vault>/companies/bm-sms/meet-notes/YYYY-MM-DD_HHMM_<会議名>-gemini.md`。
   frontmatter の `gdoc_id` で重複を判断し、同じ会議の Kikimimi の文字起こしがあれば `kikimimi` にリンクする。
 - 提案を出したくないノートは `mark-reviewed` で済みにする。`run --no-propose` は取得だけ行う。
