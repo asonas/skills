@@ -512,7 +512,8 @@ module Yarukoto
         if op is "create" then
           set areaName to item 2 of argv
           if not (exists area areaName) then make new area with properties {name:areaName}
-          set t to make new to do with properties {name:item 3 of argv, notes:item 4 of argv} at end of area areaName
+          set t to make new to do with properties {name:item 3 of argv, notes:item 4 of argv}
+          set area of t to area areaName
           if item 5 of argv is not "" then set due date of t to my isoDate(item 5 of argv)
           return id of t
         end if

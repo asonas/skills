@@ -33,13 +33,14 @@ class YarukotoTest < Minitest::Test
     @things = File.join(@root, 'things')
     FileUtils.mkdir_p(@things)
     File.write(File.join(bin, 'osascript'), "#!#{RbConfig.ruby}\n" + <<~'RUBY')
-      STDIN.read
+      script = STDIN.read
       abort 'expected -' unless ARGV.shift == '-'
       File.open(ENV.fetch('FAKE_OSA_LOG'), 'ab') { |f| f.write(ARGV.join("\0") + "\0\x1e") }
       op, *args = ARGV
       abort 'fake failure' if ENV['FAKE_OSA_FAIL'] == op
       dir = ENV.fetch('FAKE_THINGS')
       if op == 'create'
+        File.write(ENV.fetch('FAKE_OSA_SCRIPT'), script)
         id = "T#{Dir.children(dir).size + 1}"
         area, title, notes, due = args
         File.write(File.join(dir, id), ['open', title, due, area].join("\t"))
@@ -65,6 +66,7 @@ class YarukotoTest < Minitest::Test
     @env = {
       'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'FAKE_HC_LOG' => @log,
       'FAKE_OSA_LOG' => @osa_log, 'FAKE_THINGS' => @things,
+      'FAKE_OSA_SCRIPT' => File.join(@root, 'create.applescript'),
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
       'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac'
     }
@@ -363,6 +365,14 @@ class YarukotoTest < Minitest::Test
     assert JSON.parse(run_yk('ls', '--json').first).find { |r| r['id'] == work }['things_id']
     sync
     assert_equal 2, osa_calls.count { |c| c[0] == 'create' }
+  end
+
+  def test_sync_assigns_the_area_after_creating_a_to_do
+    claim('work')
+    owned
+    sync
+    assert_equal 'create', osa_calls.first[0]
+    assert_includes File.read(@env.fetch('FAKE_OSA_SCRIPT')), 'set area of t to area'
   end
 
   def test_things_completion_and_cancellation_are_recorded_as_asonas_without_notification
