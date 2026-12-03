@@ -476,7 +476,7 @@ class PeopleGraphCLITest < Minitest::Test
     events = [event('e1', '2026-12-01', [att(ME), att(TARO)]), event('e2', '2026-12-02', [att(ME), att(TARO)])]
     File.write(File.join(@root, 'events.json'), JSON.generate(events))
     profile = JSON.generate(results: "### Result 1 of 1\nName: taro\nUser ID: U2\nEmail: #{TARO}\nProfile Pic: [Photo](https://img.example/2.png)\n")
-    read = JSON.generate(result: "User ID: U2\nUsername: taro-yamada\nDisplay Name: taro\nReal Name: 山田 太郎\nEmail: #{TARO}\nBot: No\n")
+    read = JSON.generate(result: "User ID: U2\nUsername: taro-yamada\nDisplay Name: taro\nReal Name: 山田 太郎\nTitle: 架空本部 / 架空開発部\nEmail: #{TARO}\nBot: No\n")
     me = JSON.generate(result: "User ID: U1\nUsername: hanako-sato\nDisplay Name: hanako\nReal Name: 佐藤 花子\nEmail: #{ME}\nBot: No\n")
     File.write(File.join(@root, 'profiles.jsonl'), stream(['mcp__claude_ai_Slack__slack_read_user_profile', {}, blocks(me)],
                                                           ['mcp__claude_ai_Slack__slack_search_users', { 'keywords' => ['taro-yamada'] }, blocks(profile)],
@@ -522,8 +522,32 @@ class PeopleGraphCLITest < Minitest::Test
     assert st.success?, err
     assert File.exist?(File.join(out, 'companies/example/people/山田太郎.md'))
     assert_empty Dir.glob(File.join(@root, 'vault', '**', '*.md'))
-    assert File.exist?(File.join(@root, 'state/departments.json'))
+    refute File.exist?(File.join(@root, 'state/departments.json'))
     assert_match(/calendar: ok cost=\$0\.0900/, err)
+  end
+
+  def test_build_with_out_reads_but_does_not_save_departments
+    run_cli('fetch', '--sources', 'calendar,profiles')
+    departments = File.join(@root, 'state/departments.json')
+    before = JSON.generate(TARO => { 'periods' => [{ 'name' => '架空本部 架空企画部', 'first' => '2026-11-01', 'last' => '2026-11-01' }],
+                                       'digest' => '0000000000000000' })
+    File.write(departments, before)
+    out = File.join(@root, 'out')
+    2.times do
+      _, err, st = run_cli('build', '--out', out)
+      assert st.success?, err
+    end
+    assert_equal before, File.read(departments)
+    note = File.read(File.join(out, 'companies/example/people/山田太郎.md'))
+    assert_includes note, '2026-11-01〜'
+  end
+
+  def test_run_without_out_saves_departments
+    _, err, st = run_cli('run', '--sources', 'calendar,profiles')
+    assert st.success?, err
+    assert File.exist?(File.join(@root, 'vault/companies/example/people/山田太郎.md'))
+    saved = JSON.parse(File.read(File.join(@root, 'state/departments.json')))
+    assert_equal ['架空本部 架空開発部'], saved.dig(TARO, 'periods').map { |p| p['name'] }
   end
 
   def test_failed_pass_keeps_the_previous_snapshot

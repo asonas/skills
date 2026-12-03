@@ -340,7 +340,9 @@ module PeopleGraphCLI
     departments_path = File.join(STATE, 'departments.json')
     stats = PeopleGraph.sync(graph, root: root, vault_basenames: names, today: today,
                                     departments: load_json(departments_path, {}))
-    save_json(departments_path, graph[:departments])
+    # A trial run with --out reads the history but leaves the state alone,
+    # so repeated trials give the same result and never touch production.
+    save_json(departments_path, graph[:departments]) unless out
     line = stats.map { |k, v| "#{k}: #{v.map { |s, n| "#{s}=#{n}" }.join(' ')}" }.join(' | ')
     log "build: root=#{root} #{line}"
     stats
