@@ -1,6 +1,6 @@
 ---
 name: people-graph
-description: エス・エム・エスで asonas と関わる人を、Google カレンダー・Slack・esa から集め、1 人 1 ノートとして Vault の companies/bm-sms/people/ に書く。チームと定例の会議もノートにし、wikilink でつないで Obsidian のグラフビューで関係を見られるようにする。launchd が平日の朝に 1 回起動する。asonas が手動で更新・試運転・設定を頼んだ時に使う。
+description: 勤務先で asonas と関わる人を、Google カレンダー・Slack・esa から集め、1 人 1 ノートとして Vault の設定の subdir の下の people/ に書く。チームと定例の会議もノートにし、wikilink でつないで Obsidian のグラフビューで関係を見られるようにする。launchd が平日の朝に 1 回起動する。asonas が手動で更新・試運転・設定を頼んだ時に使う。
 argument-hint: "[run | build | plist]"
 disable-model-invocation: true
 ---
@@ -19,13 +19,47 @@ disable-model-invocation: true
 <skill-dir>/scripts/people-graph plist
 ```
 
+Vault は obsidian-vault の仕組みで解決する（`PEOPLE_GRAPH_VAULT` で上書きできる）。
 `--out DIR` を付けると、Vault ではなく `DIR` の下に同じ構成で書く。試運転はこれで行う。`--out` の時は部署の履歴と会議の記録の state（`departments.json`、`records.json`）を読むが書かないので、試運転を繰り返しても同じ結果になり、本番の履歴は変わらない。
+
+## 設定
+
+`~/.config/people-graph/config.json`（`PEOPLE_GRAPH_CONFIG` で上書きできる）に、勤務先と Vault の場所を書く。
+次のキーは既定値が無く、必須である。
+
+| キー | 意味 |
+|---|---|
+| `domain` | 会社のメールアドレスのドメイン。このドメインの人だけをノートにする |
+| `subdir` | Vault の中で people/、teams/、meetings/ を置くフォルダ |
+| `hub` | 会社のノートの名前。チームの最上位と本人のノートからリンクする |
+| `esa_team` | 氏名を引く esa のチーム名 |
+| `slack_channel_prefixes` | メンバーを読む Slack チャンネルの名前の接頭辞の配列 |
+| `meet_notes_dir` | Gemini のメモが置かれる Vault の中のフォルダ |
+| `kikimimi_dir` | Kikimimi の文字起こしが置かれる Vault の中のフォルダ |
+
+```json
+{
+  "domain": "example.co.jp",
+  "subdir": "companies/example",
+  "hub": "架空株式会社",
+  "esa_team": "example-team",
+  "slack_channel_prefixes": ["example-"],
+  "meet_notes_dir": "companies/example/meet-notes",
+  "kikimimi_dir": "Kikimimi",
+  "teams": {
+    "開発チーム": { "parent": null, "members": ["taro-yamada@example.co.jp"] }
+  }
+}
+```
+
+必須のキーが無いか空の時、`run`・`fetch`・`build` は `claude -p` を起動する前に、足りないキーを全部並べたエラーで止まる。launchd から動いた時は `~/Library/Logs/people-graph/launchd.log` に出る。
+期間や件数（`past_days`、`future_days`、`max_attendees`、`max_member_pages`、`esa_members_ttl_days`、`profile_ttl_days`、`profile_limit`、`record_limit`）は `PeopleGraph::DEFAULTS` に既定値があり、同じファイルで上書きできる。
 
 ## 何を書くか
 
-- `companies/bm-sms/people/<氏名>.md`: 1 人 1 ノート。frontmatter に会社のメールアドレス、別名、Slack のユーザー ID・メンション名・アイコンの URL（`slack_icon` と `image`）、Slack の所属欄から取り出した部署名（社員番号・チャンネル・自由記述は落とす）、一緒の会議の回数（過去と今後）、1on1 の有無、共通の Slack チャンネル、DM の有無を入れる。asonas 本人のノートには `self: true` が付き、他の全員のノートからリンクされる。
-- `companies/bm-sms/teams/<チーム>.md`: `~/.config/people-graph/config.json` の `teams`（チーム名、上位チーム、メンバーのメールアドレス一覧）から作るノード。最上位は [[エス・エム・エス]] にリンクする。
-- `companies/bm-sms/meetings/<会議>.md`: 期間内に 2 回以上ある繰り返しの予定。frontmatter に参加者のメールアドレスの一覧と、asonas の参加状態を入れる。
+- `<subdir>/people/<氏名>.md`: 1 人 1 ノート。frontmatter に会社のメールアドレス、別名、Slack のユーザー ID・メンション名・アイコンの URL（`slack_icon` と `image`）、Slack の所属欄から取り出した部署名（社員番号・チャンネル・自由記述は落とす）、一緒の会議の回数（過去と今後）、1on1 の有無、共通の Slack チャンネル、DM の有無を入れる。asonas 本人のノートには `self: true` が付き、他の全員のノートからリンクされる。
+- `<subdir>/teams/<チーム>.md`: `~/.config/people-graph/config.json` の `teams`（チーム名、上位チーム、メンバーのメールアドレス一覧）から作るノード。最上位は会社のノード（設定の `hub`）にリンクする。
+- `<subdir>/meetings/<会議>.md`: 期間内に 2 回以上ある繰り返しの予定。frontmatter に参加者のメールアドレスの一覧と、asonas の参加状態を入れる。
 
 ノートが作られるのは、asonas と同じ予定に出る人（asonas が辞退した予定と、参加者が 50 人を超える予定は除く）と、Slack の DM・グループ DM の相手だけ。チャンネルが同じなだけの人は、既存のノートに注記するだけで、ノートを作らない。
 自動で書くのは情報源にある事実だけで、評価・印象・会議の内容は書かない。
@@ -50,13 +84,13 @@ department_history: ["2026-11-20〜2026-12-01 開発本部 開発部", "2026-12-
 
 ```
 - 会議の記録（新しい順。直近 10 件、全 12 件）:
-  - 2026-12-02 16:10 打ち合わせ: [[companies/bm-sms/meet-notes/…-gemini|Gemini のメモ]], [[Kikimimi/…|文字起こし]]
+  - 2026-12-02 16:10 打ち合わせ: [[<meet_notes_dir>/…-gemini|Gemini のメモ]], [[<kikimimi_dir>/…|文字起こし]]
 ```
 
 記録のノートは Vault から読むだけで、書き換えない。対象は次の 2 種類。
 
-- Gemini のメモ（`companies/bm-sms/meet-notes/`、`type: meet-notes`）: 参加者は本文の「招待済み」の行の mailto。添付ファイルの行のカレンダーのリンク（eid）から予定が分かれば、その予定の参加者と定例の会議も使う。
-- Kikimimi の文字起こし（`Kikimimi/`、`source: kikimimi`）: `event` と `event_start` が、カレンダーのスナップショットのちょうど 1 件の予定と一致した時だけ、その予定の参加者と定例の会議にリンクする。Gemini のメモの `kikimimi` に載っている記録は、そのメモと同じ回として扱う。メモの予定と食い違う記録、一致する予定が無い記録（入社前の面接など）はリンクしない。
+- Gemini のメモ（設定の `meet_notes_dir`、`type: meet-notes`）: 参加者は本文の「招待済み」の行の mailto。添付ファイルの行のカレンダーのリンク（eid）から予定が分かれば、その予定の参加者と定例の会議も使う。
+- Kikimimi の文字起こし（設定の `kikimimi_dir`、`source: kikimimi`）: `event` と `event_start` が、カレンダーのスナップショットのちょうど 1 件の予定と一致した時だけ、その予定の参加者と定例の会議にリンクする。Gemini のメモの `kikimimi` に載っている記録は、そのメモと同じ回として扱う。メモの予定と食い違う記録、一致する予定が無い記録（入社前の面接など）はリンクしない。
 
 カレンダーのスナップショットは過去 30 日分しかないので、一致した予定は `~/.local/state/people-graph/records.json` に記録のパスごとに残し、予定が窓から外れてもリンクを保つ。記録の `event`・`event_start`・eid が変わった時は突き合わせ直す。`--out` の時は読むが書かない。build のログの `records:` の行に、リンクした記録の数と、リンクしなかった記録の数を理由ごとに出す（`no_event`: 予定名か開始日時が無い、`no_calendar_match`: 一致する予定が無い、`ambiguous`: 複数の予定に一致、`conflict`: メモの予定と食い違う、`no_note`: 参加者にノートのある人がいない）。
 
@@ -73,7 +107,7 @@ department_history: ["2026-11-20〜2026-12-01 開発本部 開発部", "2026-12-
 ページ送りが最後まで済んでいない情報源は失敗として扱い、`~/.local/state/people-graph/sources/` にある前回の結果を使う。
 Slack のプロフィールは 30 日、esa のメンバー一覧は 7 日の間は取り直さない。
 各実行の stream-json は `~/Library/Logs/people-graph/` に残り、ログに情報源ごとの費用と時間が出る。
-チャンネルの対象や期間は、`~/.config/people-graph/config.json`（`PeopleGraph::DEFAULTS` を上書きする JSON）で変える。
+チャンネルの対象や期間は、設定（上の「設定」）で変える。
 
 ## launchd
 

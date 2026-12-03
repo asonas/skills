@@ -56,9 +56,17 @@ module PeopleGraphCLI
     ENV['PEOPLE_GRAPH_TODAY'] ? Date.parse(ENV['PEOPLE_GRAPH_TODAY']) : Date.today
   end
 
+  # Checked before any `claude -p` pass. Under launchd the message reaches
+  # launchd.log through the rescue in main.
   def config
     extra = File.exist?(CONFIG) ? JSON.parse(File.read(CONFIG)) : {}
-    PeopleGraph::DEFAULTS.merge(extra)
+    raise "config #{CONFIG} is not a JSON object" unless extra.is_a?(Hash)
+
+    c = PeopleGraph::DEFAULTS.merge(extra)
+    missing = PeopleGraph.missing_config(c)
+    raise "config #{CONFIG}: missing or empty required keys: #{missing.join(', ')} (see SKILL.md)" unless missing.empty?
+
+    c
   end
 
   def snapshot_path(name)
@@ -394,7 +402,9 @@ module PeopleGraphCLI
       o.on('--sources LIST') { |v| opts[:sources] = v.split(',') }
       o.on('--profile-limit N', Integer) { |v| opts[:limit] = v }
     end.parse(argv)
-    case rest.shift
+    command = rest.shift
+    config if %w[run fetch build].include?(command)
+    case command
     when 'run'
       with_lock do
         reports = opts[:skip] ? [] : fetch(opts[:sources], opts[:limit])

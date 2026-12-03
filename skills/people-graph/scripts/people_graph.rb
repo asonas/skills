@@ -14,20 +14,20 @@ require 'yaml'
 
 module PeopleGraph
   DEFAULTS = {
-    'domain' => 'bm-sms.co.jp',
     'past_days' => 30,
     'future_days' => 30,
     'max_attendees' => 50,
-    'slack_channel_prefixes' => ['xuan-'],
     'max_member_pages' => 5,
-    'hub' => 'エス・エム・エス',
-    'subdir' => 'companies/bm-sms',
-    'esa_team' => 'sms-kaipoke',
     'esa_members_ttl_days' => 7,
     'profile_ttl_days' => 30,
     'profile_limit' => 60,
-    'kikimimi_dir' => 'Kikimimi',
     'record_limit' => 10
+  }.freeze
+  # Values that depend on the workplace or the Vault have no default, so a
+  # missing one stops the run instead of writing to a guessed place.
+  REQUIRED = {
+    'domain' => String, 'subdir' => String, 'hub' => String, 'esa_team' => String,
+    'slack_channel_prefixes' => Array, 'meet_notes_dir' => String, 'kikimimi_dir' => String
   }.freeze
   START = '<!-- people-graph:start -->'
   FINISH = '<!-- people-graph:end -->'
@@ -42,6 +42,16 @@ module PeopleGraph
   }.freeze
 
   module_function
+
+  # Required keys that are absent, empty or of the wrong type.
+  def missing_config(config)
+    REQUIRED.filter_map do |key, type|
+      value = config[key]
+      ok = value.is_a?(type) &&
+           (type == Array ? value.all? { |v| v.is_a?(String) && !v.empty? } : !value.strip.empty?)
+      key unless ok
+    end
+  end
 
   # ---- stream ----
 
@@ -398,8 +408,8 @@ module PeopleGraph
 
   # Slack's title field is free text (hobbies, times channels), so teams are
   # not inferred from it. asonas lists them in the config instead:
-  #   "teams": {"ERPチーム": {"parent": null, "members": ["a@..."]},
-  #             "チームA": {"parent": "ERPチーム", "members": [...]}}
+  #   "teams": {"開発チーム": {"parent": null, "members": ["a@..."]},
+  #             "チームA": {"parent": "開発チーム", "members": [...]}}
   # The team name is the key; team_path joins the parent chain with "/".
   def config_teams(config)
     defs = config['teams'] || {}
@@ -599,10 +609,6 @@ module PeopleGraph
   # interviews from before joining, which match no work event and stay
   # unlinked.
 
-  def meet_notes_dir(config)
-    config['meet_notes_dir'] || "#{config['subdir']}/meet-notes"
-  end
-
   def read_records(vault, config)
     c = DEFAULTS.merge(config || {})
     return [] unless vault && File.directory?(vault)
@@ -613,7 +619,7 @@ module PeopleGraph
         [file.delete_prefix("#{vault}/").delete_suffix('.md'), frontmatter_values(raw), body.to_s]
       end
     end
-    meets = notes.call(meet_notes_dir(c)).filter_map do |path, fm, body|
+    meets = notes.call(c['meet_notes_dir']).filter_map do |path, fm, body|
       next unless fm['type'] == 'meet-notes'
 
       invited = body.each_line.find { |l| l.lstrip.start_with?('招待済み') }.to_s

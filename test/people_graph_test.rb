@@ -15,7 +15,9 @@ module PGFixtures
   TARO = "taro-yamada@#{D}"
   JIRO = "jiro-yamada@#{D}"
   KEN = "ken-suzuki@#{D}"
-  CONFIG = { 'domain' => D, 'subdir' => 'companies/example',
+  CONFIG = { 'domain' => D, 'subdir' => 'companies/example', 'hub' => '架空株式会社', 'esa_team' => 'example-team',
+             'slack_channel_prefixes' => ['example-'], 'meet_notes_dir' => 'companies/example/meet-notes',
+             'kikimimi_dir' => 'Kikimimi',
              'teams' => { '開発部' => { 'parent' => nil, 'members' => [ME] },
                           '第一グループ' => { 'parent' => '開発部', 'members' => [TARO] } } }.freeze
 
@@ -286,7 +288,8 @@ class PeopleGraphSyncTest < Minitest::Test
     meeting = File.read(path('meetings', '定例'))
     assert_includes meeting, "attendees: [\"#{ME}\", \"#{TARO}\"]"
     assert_includes meeting, '- [[山田太郎]]'
-    assert_includes File.read(path('teams', '開発部')), '[[エス・エム・エス]]'
+    assert_includes File.read(path('teams', '開発部')), '- 会社: [[架空株式会社]]'
+    assert_includes File.read(path('people', '佐藤花子')), '- 会社: [[架空株式会社]]'
     assert_includes File.read(path('teams', '第一グループ')), '- 上位: [[開発部]]'
     assert_includes File.read(path('people', '佐藤花子')), 'self: true'
   end
@@ -485,10 +488,10 @@ class PeopleGraphRecordTest < Minitest::Test
     [("#{id} #{ME}")].pack('m0').tr('+/', '-_').delete('=')
   end
 
-  def meet(name, meeting:, date:, start:, invited:, event_id: nil, kikimimi: [])
+  def meet(name, meeting:, date:, start:, invited:, event_id: nil, kikimimi: [], dir: CONFIG['meet_notes_dir'])
     list = kikimimi.map { |k| "\n- \"[[#{k}]]\"" }.join
     attach = event_id ? "添付ファイル [#{meeting}](https://calendar.google.com/calendar/event?eid=#{eid(event_id)})\n" : ''
-    write("companies/example/meet-notes/#{name}.md", <<~MD)
+    write("#{dir}/#{name}.md", <<~MD)
       ---
       type: meet-notes
       meeting: #{meeting}
@@ -504,9 +507,9 @@ class PeopleGraphRecordTest < Minitest::Test
     MD
   end
 
-  def kikimimi(name, event: nil, start: nil, started: '2026-12-01T10:01:00+09:00')
+  def kikimimi(name, event: nil, start: nil, started: '2026-12-01T10:01:00+09:00', dir: CONFIG['kikimimi_dir'])
     fields = { 'source' => 'kikimimi', 'title' => event || '無題', 'started' => started, 'event' => event, 'event_start' => start }
-    write("Kikimimi/#{name}.md", "---\n#{fields.compact.map { |k, v| "#{k}: \"#{v}\"\n" }.join}---\n\n# #{name}\n")
+    write("#{dir}/#{name}.md", "---\n#{fields.compact.map { |k, v| "#{k}: \"#{v}\"\n" }.join}---\n\n# #{name}\n")
   end
 
   def write(rel, text)
@@ -561,6 +564,20 @@ class PeopleGraphRecordTest < Minitest::Test
     meeting = note('meetings', '定例')
     assert_includes meeting, '[[Kikimimi/2026-12-08_1000_定例|文字起こし]]'
     refute_includes meeting, '相談会'
+  end
+
+  def test_record_folders_and_note_folder_come_from_the_config
+    config = CONFIG.merge('subdir' => 'work/acme', 'meet_notes_dir' => 'work/acme/gemini', 'kikimimi_dir' => 'transcripts')
+    meet('2026-12-01_1000_定例-gemini', meeting: '定例', date: '2026-12-01', start: '10:00', invited: [ME, TARO],
+                                       dir: 'work/acme/gemini')
+    kikimimi('2026-12-02_1000_相談会', event: '相談会', start: '2026-12-02T10:00:00+09:00', dir: 'transcripts')
+    kikimimi('2026-12-08_1000_定例', event: '定例', start: '2026-12-08T10:00:00+09:00')
+    sync(config: config)
+    taro = File.read(File.join(@root, 'work/acme/people/山田太郎.md'))
+    assert_includes taro, '[[work/acme/gemini/2026-12-01_1000_定例-gemini|Gemini のメモ]]'
+    assert_includes taro, '[[transcripts/2026-12-02_1000_相談会|文字起こし]]'
+    refute_includes taro, 'Kikimimi/'
+    refute File.exist?(File.join(@root, 'companies/example'))
   end
 
   def test_kikimimi_without_a_matching_event_is_not_linked
@@ -660,6 +677,7 @@ class PeopleGraphCLITest < Minitest::Test
       require 'json'
       root = #{@root.inspect}
       prompt = ARGV[ARGV.index('-p') + 1]
+      File.open(File.join(root, 'prompts.txt'), 'a') { |f| f.puts(prompt) }
       unless prompt.include?('list_events')
         print File.read(File.join(root, 'profiles.jsonl'))
         exit
@@ -740,6 +758,36 @@ class PeopleGraphCLITest < Minitest::Test
     _, err, st = run_cli('build')
     assert st.success?, err
     assert_equal ['e1'], JSON.parse(File.read(records)).values.map { |m| m['event_id'] }
+  end
+
+  def test_missing_required_keys_stop_every_command_before_claude
+    File.write(File.join(@root, 'config.json'), JSON.generate(CONFIG.except('hub', 'esa_team').merge('subdir' => ' ')))
+    [%w[run], %w[run --skip-fetch], %w[fetch --sources calendar], %w[build]].each do |args|
+      _, err, st = run_cli(*args)
+      refute st.success?, args.join(' ')
+      assert_match(/missing or empty required keys: subdir, hub, esa_team/, err)
+      assert_includes err, File.join(@root, 'config.json')
+    end
+    refute File.exist?(File.join(@root, 'prompts.txt'))
+    assert_empty Dir.glob(File.join(@root, 'vault', '**', '*.md'))
+  end
+
+  def test_missing_config_file_names_every_required_key
+    _, err, st = run_cli('build', env: { 'PEOPLE_GRAPH_CONFIG' => File.join(@root, 'none.json') })
+    refute st.success?
+    assert_match(/domain, subdir, hub, esa_team, slack_channel_prefixes, meet_notes_dir, kikimimi_dir/, err)
+  end
+
+  def test_prompts_use_the_configured_esa_team_and_channel_prefixes
+    FileUtils.mkdir_p(File.join(@root, 'state/sources'))
+    channels = [{ 'id' => 'C1', 'name' => 'example-dev', 'type' => 'public' },
+                { 'id' => 'C2', 'name' => 'other-dev', 'type' => 'public' }]
+    File.write(File.join(@root, 'state/sources/slack_channels.json'), JSON.generate('channels' => channels))
+    run_cli('fetch', '--sources', 'esa_members,slack_members')
+    prompts = File.read(File.join(@root, 'prompts.txt'))
+    assert_includes prompts, 'teamName=example-team,'
+    assert_includes prompts, '対象: C1'
+    refute_includes prompts, 'C2'
   end
 
   def test_failed_pass_keeps_the_previous_snapshot
