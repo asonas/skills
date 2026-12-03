@@ -1,0 +1,460 @@
+# frozen_string_literal: true
+
+require 'minitest/autorun'
+require 'json'
+require 'tmpdir'
+require 'fileutils'
+require 'open3'
+require_relative '../skills/people-graph/scripts/people_graph'
+
+# All people here are invented. Streams copy the shapes the connectors
+# return to `claude -p --output-format stream-json`.
+module PGFixtures
+  D = 'example.co.jp'
+  ME = "hanako-sato@#{D}"
+  TARO = "taro-yamada@#{D}"
+  JIRO = "jiro-yamada@#{D}"
+  KEN = "ken-suzuki@#{D}"
+  CONFIG = { 'domain' => D, 'subdir' => 'companies/example',
+             'teams' => { '開発部' => { 'parent' => nil, 'members' => [ME] },
+                          '第一グループ' => { 'parent' => '開発部', 'members' => [TARO] } } }.freeze
+
+  module_function
+
+  def stream(*pairs)
+    pairs.each_with_index.flat_map do |(name, input, content), i|
+      [{ type: 'assistant', message: { content: [{ type: 'tool_use', id: "tu#{i}", name: name, input: input }] } },
+       { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: "tu#{i}", content: content }] } }]
+    end.map(&:to_json) + [{ type: 'result', result: 'done', total_cost_usd: 0.01, duration_ms: 1200, is_error: false }.to_json]
+  end
+
+  def blocks(text)
+    [{ type: 'text', text: text }]
+  end
+
+  def att(email, status = 'accepted', **extra)
+    { 'email' => email, 'responseStatus' => status }.merge(extra.transform_keys(&:to_s))
+  end
+
+  def event(id, date, attendees, summary: '打ち合わせ', recurring: nil, status: 'confirmed')
+    { 'id' => id, 'recurringEventId' => recurring, 'summary' => summary, 'status' => status, 'eventType' => 'default',
+      'start' => "#{date}T10:00:00+09:00", 'organizer' => attendees.first['email'],
+      'attendees' => attendees.map { |a| { 'self' => a['email'] == ME }.merge(a) } }
+  end
+
+  def member(id, email, real, display: '', title: '')
+    "User ID: #{id}\nUsername: @#{email.split('@').first}\nDisplay Name: #{display}\nReal Name: #{real}\nEmail: #{email}\nBot: No\nTitle: #{title}\n"
+  end
+
+  def members_text(list, more: nil)
+    body = list.each_with_index.map { |m, i| "## Member #{i + 1}\n#{m}" }.join("\n")
+    info = more ? "There are more members available. To view the next page, use cursor: `#{more}`\n" : "No more members available.\n"
+    JSON.generate(members: "# Channel Members (#{list.size})\n\n#{body}", pagination_info: info)
+  end
+
+  def base_snap(events)
+    {
+      events: events,
+      profiles: {
+        'U1' => { 'user_id' => 'U1', 'email' => ME, 'real_name' => 'Hanako Sato / 佐藤 花子', 'display_name' => 'hanako',
+                  'username' => 'hanako-sato', 'title' => '開発本部 / 開発部 / 第一グループ / 100200', 'icon' => 'https://img.example/me.png' },
+        'U2' => { 'user_id' => 'U2', 'email' => TARO, 'real_name' => 'Taro Yamada / 山田 太郎', 'display_name' => 'taro',
+                  'username' => 'taro-yamada', 'title' => '開発本部 / 開発部 / 第一グループ / 100200', 'icon' => 'https://img.example/t.png' }
+      },
+      attempted_emails: [ME, TARO]
+    }
+  end
+end
+
+class PeopleGraphParseTest < Minitest::Test
+  include PGFixtures
+
+  def test_tool_results_pair_uses_and_accept_string_array_and_saved_file
+    Dir.mktmpdir do |dir|
+      saved = File.join(dir, 'out.txt')
+      File.write(saved, JSON.generate([{ type: 'text', text: '{"events":[]}' }]))
+      lines = stream(['mcp__x__list_events', { 'a' => 1 }, '{"events":[]}'],
+                     ['mcp__x__other', {}, blocks('{"ok":true}')],
+                     ['mcp__x__big', {}, "Error: result exceeds maximum allowed tokens. Output has been saved to #{saved}.\nFormat: JSON"])
+      results = PeopleGraph.tool_results(lines)
+      assert_equal ['{"events":[]}', '{"ok":true}', '{"events":[]}'], results.map { |r| r[:text] }
+      assert_equal({ 'a' => 1 }, results.first[:input])
+      assert_equal 0.01, PeopleGraph.run_summary(lines)[:cost_usd]
+    end
+  end
+
+  def test_calendar_is_incomplete_when_a_page_token_was_not_followed
+    page1 = JSON.generate(events: [event('e1', '2026-12-01', [att(ME), att(TARO)])], nextPageToken: 'P2')
+    page2 = JSON.generate(events: [event('e2', '2026-12-02', [att(ME), att(TARO)])])
+    full = PeopleGraph.calendar(PeopleGraph.tool_results(stream(['c__list_events', {}, page1], ['c__list_events', { 'pageToken' => 'P2' }, page2])))
+    assert full[:complete]
+    assert_equal %w[e1 e2], full[:events].map { |e| e['id'] }
+    cut = PeopleGraph.calendar(PeopleGraph.tool_results(stream(['c__list_events', {}, page1])))
+    refute cut[:complete]
+  end
+
+  def test_members_are_complete_only_after_the_last_page
+    first = members_text([member('U2', TARO, 'Taro Yamada / 山田 太郎')], more: 'CUR')
+    last = members_text([member('U3', KEN, 'Ken Suzuki / 鈴木健')])
+    both = PeopleGraph.slack_members(PeopleGraph.tool_results(stream(
+      ['s__slack_list_channel_members', { 'channel_id' => 'C1' }, blocks(first)],
+      ['s__slack_list_channel_members', { 'channel_id' => 'C1', 'cursor' => 'CUR' }, blocks(last)]
+    )))
+    assert both['C1']['complete']
+    assert_equal [TARO, KEN], both['C1']['members'].map { |m| m['email'] }
+    assert_equal 'Taro Yamada / 山田 太郎', both['C1']['members'].first['real_name']
+    partial = PeopleGraph.slack_members(PeopleGraph.tool_results(stream(['s__slack_list_channel_members', { 'channel_id' => 'C1' }, blocks(first)])))
+    refute partial['C1']['complete']
+  end
+
+  def test_channel_list_types_and_completeness
+    text = JSON.generate(result: "## My Channels (showing 2 of 2 total)\n\n### #team-dev\n- **ID:** C1\n- **Type:** Public Channel\n\n" \
+                                 "### DM with taro\n- **ID:** D1\n- **Type:** Direct Message\n- **User ID:** U2\n")
+    data = PeopleGraph.slack_channels(PeopleGraph.tool_results(stream(['s__slack_list_user_channels', {}, blocks(text)])))
+    assert data[:complete]
+    assert_equal [%w[C1 team-dev public], %w[D1 DM\ with\ taro im]], data[:channels].map { |c| [c['id'], c['name'], c['type']] }
+    assert_equal 'U2', data[:channels].last['user_id']
+  end
+
+  def test_profile_search_accepts_only_the_exact_email
+    near = JSON.generate(results: "## Users (1 results)\n### Result 1 of 1\nName: taro2\nUser ID: U9\nEmail: taro-yamada2@#{D}\n" \
+                                  "Profile Pic: [Photo](https://img.example/9.png)\n")
+    exact = JSON.generate(results: "## Users (1 results)\n### Result 1 of 1\nName: taro\nUser ID: U2\nEmail: #{TARO}\n" \
+                                   "Profile Pic: [Photo](https://img.example/2.png)\n")
+    data = PeopleGraph.slack_profiles(PeopleGraph.tool_results(stream(
+      ['s__slack_search_users', { 'keywords' => ['taro-yamada'] }, blocks(near)],
+      ['s__slack_search_users', { 'keywords' => ['taro-yamada'] }, blocks(exact)]
+    )))
+    assert_equal ['U2'], data[:profiles].keys
+    assert_equal 'https://img.example/2.png', data[:profiles]['U2']['icon']
+    assert_equal ['taro-yamada'], data[:searched]
+  end
+end
+
+class PeopleGraphBuildTest < Minitest::Test
+  include PGFixtures
+
+  def build(events, **extra)
+    PeopleGraph.build(base_snap(events).merge(extra), CONFIG, today: '2026-12-03')
+  end
+
+  def test_non_people_declined_and_oversized_events_are_ignored
+    big = (1..5).map { |i| att("p#{i}@#{D}") }
+    graph = PeopleGraph.build(base_snap([
+      event('a', '2026-12-01', [att(ME), att("room@resource.calendar.google.com", resource: true), att("c_hr@#{D}"), att('x@other.example')]),
+      event('b', '2026-12-01', [att(ME, 'declined'), att(TARO)]),
+      event('c', '2026-12-01', [att(ME)] + big)
+    ]), CONFIG.merge('max_attendees' => 4), today: '2026-12-03')
+    assert_equal [ME], graph[:persons].keys
+  end
+
+  def test_counts_split_past_and_upcoming_and_detect_one_on_one
+    graph = build([event('a', '2026-12-01', [att(ME), att(TARO)]),
+                   event('b', '2026-12-05', [att(ME, 'needsAction'), att(TARO), att(KEN)])])
+    taro = graph[:persons][TARO]
+    assert_equal [1, 1, true], [taro['past'], taro['upcoming'], taro['one_on_one']]
+    refute graph[:persons][KEN]['one_on_one'] if graph[:persons][KEN]
+  end
+
+  def test_surname_alias_needs_a_space_and_a_unique_surname
+    snap = base_snap([event('a', '2026-12-01', [att(ME), att(TARO), att(JIRO), att(KEN)])])
+    snap[:profiles]['U3'] = { 'user_id' => 'U3', 'email' => JIRO, 'real_name' => '山田 次郎' }
+    snap[:profiles]['U4'] = { 'user_id' => 'U4', 'email' => KEN, 'real_name' => '鈴木健' }
+    snap[:attempted_emails] += [JIRO, KEN]
+    graph = PeopleGraph.build(snap, CONFIG, today: '2026-12-03')
+    refute_includes graph[:persons][TARO]['aliases'], '山田さん'
+    assert_includes graph[:persons][TARO]['aliases'], '山田 太郎'
+    assert_equal '山田太郎', graph[:persons][TARO]['title']
+    assert_equal ['ken-suzuki'], graph[:persons][KEN]['aliases']
+    assert_includes graph[:persons][ME]['aliases'], '佐藤さん'
+  end
+
+  def test_japanese_name_drops_romaji_mixed_into_the_same_field
+    assert_equal '山田 太郎', PeopleGraph.japanese_name("taro-yamada　山田　太郎")
+    assert_equal '山田 太郎', PeopleGraph.japanese_name('Taro Yamada / 山田 太郎')
+    assert_nil PeopleGraph.japanese_name('Taro Yamada')
+  end
+
+  def test_unknown_name_is_deferred_until_a_lookup_was_tried
+    events = [event('a', '2026-12-01', [att(ME), att(KEN)])]
+    assert_equal [KEN], build(events)[:deferred]
+    graph = build(events, attempted_emails: [ME, TARO, KEN])
+    assert_equal 'ken-suzuki', graph[:persons][KEN]['title']
+  end
+
+  def test_teams_come_from_the_config_not_from_the_free_text_slack_title
+    graph = build([event('a', '2026-12-01', [att(ME), att(TARO)])])
+    assert_equal ['開発部', '開発部/第一グループ'], graph[:teams].keys.sort
+    assert_equal '開発部', graph[:teams]['開発部/第一グループ']['parent']
+    assert_equal [TARO], graph[:teams]['開発部/第一グループ']['members']
+    assert_equal ['開発部/第一グループ'], graph[:persons][TARO]['teams']
+    assert_equal '開発本部 開発部 第一グループ', graph[:persons][TARO]['department']
+  end
+
+  def test_department_keeps_only_leading_organization_pieces
+    examples = {
+      '架空推進本部サンプル開発部テストグループ経営支援/ #times-taro-test/社員番号0000001' => '架空推進本部 サンプル開発部 テストグループ',
+      '架空推進本部 / サンプル開発部 / 技術Gr.' => '架空推進本部 サンプル開発部 技術Gr.',
+      '架空推進本部/サンプル開発部/基盤グループ/推進チームEM-社員番号:0000002' => '架空推進本部 サンプル開発部 基盤グループ 推進チーム',
+      '架空推進本部 サンプル開発部 品質グループ 品質管理 QA（ERP 架空チーム）' => '架空推進本部 サンプル開発部 品質グループ',
+      '人事ソリューション部 営業推進G' => '人事ソリューション部 営業推進G',
+      '架空福祉事業本部　架空第7グループ' => '架空福祉事業本部 架空第7グループ',
+      'スクラムマスター（本業：焙煎士）' => '',
+      '架空推進本部人事/#times_test 3階にいます' => '架空推進本部',
+      '架空開発部 0000003' => '架空開発部',
+      '機能長@架空-領域' => '',
+      '架空推進本部長' => '架空推進本部',
+      '架空開発本部 架空マーケティングGr. グループ長' => '架空開発本部 架空マーケティングGr.',
+      '架空事業部本部架空推進部' => '架空事業部',
+      '架空統括部／架空事業部|架空課｜架空室_技術Gr 架空・品質センター' => '架空統括部 架空事業部 架空課 架空室 技術Gr 架空・品質センター',
+      '架空ＡＢＣ部(補足)架空チーム' => '',
+      '架空ｶﾅ部(補足)架空チーム' => '架空ｶﾅ部',
+      '架空第７グループ（補足）架空チーム' => '架空第７グループ',
+      '自由記述 架空部' => '',
+      '架空部 自由記述 架空課' => '架空部',
+      'ENG 架空部' => '',
+      '架空部①架空課' => '架空部',
+      '架空部#架空課' => '架空部',
+      '架空部@架空課' => '架空部',
+      '架空部:架空課' => '架空部',
+      '架空部：架空課' => '架空部',
+      '架空部-架空課' => '架空部',
+      '架空社員番号部' => '',
+      '架空http部' => '',
+      '架空1234部' => '',
+      '架空１２３４部' => '',
+      '架空部 架空１２３４課' => '',
+      '' => '',
+      nil => ''
+    }
+    examples.each do |input, expected|
+      assert_equal expected, PeopleGraph.department(input), input.inspect
+    end
+  end
+
+  def test_recurring_series_with_two_events_becomes_a_meeting
+    graph = build([event('s_20261201', '2026-12-01', [att(ME), att(TARO)], summary: '定例', recurring: 's_R20261101T010000'),
+                   event('s_20261208', '2026-12-08', [att(ME), att(TARO), att(KEN)], summary: '定例', recurring: 's'),
+                   event('once', '2026-12-02', [att(ME), att(TARO)], recurring: 'other')])
+    assert_equal ['s'], graph[:meetings].keys
+    m = graph[:meetings]['s']
+    assert_equal [KEN, ME, TARO].sort, m['attendees']
+    assert_equal [1, 1, 'accepted'], [m['past_count'], m['upcoming_count'], m['my_status']]
+    assert_equal({ 's' => 2, 'other' => 1 }, graph[:persons][TARO]['series'])
+  end
+
+  def test_dm_partner_becomes_a_person_but_channel_member_alone_does_not
+    members = { 'C1' => { 'complete' => true, 'members' => [{ 'email' => ME, 'user_id' => 'U1' }, { 'email' => KEN, 'user_id' => 'U4' }] } }
+    channels = [{ 'id' => 'C1', 'name' => 'team-dev', 'type' => 'public' }, { 'id' => 'D1', 'type' => 'im', 'user_id' => 'U2' }]
+    graph = build([], members: members, channels: channels, self_email: ME)
+    assert graph[:persons][TARO]['slack_dm']
+    refute graph[:persons].key?(KEN)
+  end
+end
+
+class PeopleGraphSyncTest < Minitest::Test
+  include PGFixtures
+
+  def setup
+    @root = Dir.mktmpdir('people-graph-')
+    @events = [event('s1', '2026-12-01', [att(ME), att(TARO)], summary: '定例', recurring: 's'),
+               event('s2', '2026-12-08', [att(ME), att(TARO)], summary: '定例', recurring: 's')]
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+  end
+
+  def sync(events = @events, today: '2026-12-03', basenames: [])
+    graph = PeopleGraph.build(base_snap(events), CONFIG, today: today)
+    PeopleGraph.sync(graph, root: @root, vault_basenames: basenames, today: today)
+  end
+
+  def path(kind, name)
+    File.join(@root, 'companies/example', kind, "#{name}.md")
+  end
+
+  def test_notes_link_to_each_other_and_carry_emails
+    sync
+    taro = File.read(path('people', '山田太郎'))
+    assert_includes taro, '[[佐藤花子]] と一緒の会議: 過去30日 1 回、今後30日 1 回'
+    assert_includes taro, '[[定例]]（2 回）'
+    assert_includes taro, '[[第一グループ]]'
+    assert_includes taro, "email: \"#{TARO}\""
+    assert_includes taro, 'slack_icon: "https://img.example/t.png"'
+    assert_includes taro, 'image: "https://img.example/t.png"'
+    meeting = File.read(path('meetings', '定例'))
+    assert_includes meeting, "attendees: [\"#{ME}\", \"#{TARO}\"]"
+    assert_includes meeting, '- [[山田太郎]]'
+    assert_includes File.read(path('teams', '開発部')), '[[エス・エム・エス]]'
+    assert_includes File.read(path('teams', '第一グループ')), '- 上位: [[開発部]]'
+    assert_includes File.read(path('people', '佐藤花子')), 'self: true'
+  end
+
+  def test_second_run_with_same_input_writes_nothing
+    sync
+    before = Dir.glob("#{@root}/**/*.md").to_h { |p| [p, File.read(p)] }
+    stats = sync(today: '2026-12-03')
+    assert_equal 0, stats.values.sum { |s| s[:created] + s[:updated] }
+    assert_equal before, Dir.glob("#{@root}/**/*.md").to_h { |p| [p, File.read(p)] }
+  end
+
+  def test_old_note_gets_clean_department_and_image_without_losing_handwritten_content
+    file = path('people', '山田太郎')
+    FileUtils.mkdir_p(File.dirname(file))
+    File.write(file, <<~NOTE)
+      ---
+      email: "#{TARO}"
+      source: people-graph
+      department: "架空開発部 / 社員番号0000001"
+      rating: 5
+      ---
+      #{PeopleGraph::START}
+      以前の自動生成部分
+      #{PeopleGraph::FINISH}
+
+      ## メモ
+      手で書いた。
+    NOTE
+    snap = base_snap(@events)
+    snap[:profiles]['U2']['title'] = '架空開発部 / 社員番号0000001'
+    graph = PeopleGraph.build(snap, CONFIG, today: '2026-12-03')
+    PeopleGraph.sync(graph, root: @root, vault_basenames: [], today: '2026-12-03')
+    after = File.read(file)
+    fm = PeopleGraph.frontmatter_values(PeopleGraph.split_note(after).first)
+    assert_equal '架空開発部', fm['department']
+    assert_equal 'https://img.example/t.png', fm['image']
+    assert_equal fm['slack_icon'], fm['image']
+    assert_equal 5, fm['rating']
+    assert_includes after, "## メモ\n手で書いた。\n"
+    refute_includes after, '社員番号'
+  end
+
+  def test_empty_icon_omits_image_and_removes_an_old_image
+    snap = base_snap(@events)
+    snap[:profiles]['U2']['icon'] = ''
+    graph = PeopleGraph.build(snap, CONFIG, today: '2026-12-03')
+    2.times do |i|
+      PeopleGraph.sync(graph, root: @root, vault_basenames: [], today: '2026-12-03')
+      file = path('people', '山田太郎')
+      text = File.read(file)
+      fm = PeopleGraph.frontmatter_values(PeopleGraph.split_note(text).first)
+      refute fm.key?('image')
+      File.write(file, text.sub("---\n", "---\nimage: \"https://img.example/old.png\"\n")) if i.zero?
+    end
+  end
+
+  def test_hand_written_parts_survive_and_updated_moves_only_on_change
+    sync
+    file = path('people', '山田太郎')
+    # Obsidian's property editor appends new keys at the end of the frontmatter.
+    text = File.read(file).sub(/^(updated: .*\n)/, "\\1rating: 5\n").sub("## メモ\n", "## メモ\n手で書いた。\n")
+    File.write(file, text)
+    sync(today: '2026-12-04')
+    assert_includes File.read(file), 'updated: 2026-12-03'
+    sync(@events + [event('x', '2026-12-10', [att(ME), att(TARO)])], today: '2026-12-05')
+    after = File.read(file)
+    assert_includes after, "## メモ\n手で書いた。\n"
+    assert_includes after, 'rating: 5'
+    assert_includes after, 'updated: 2026-12-05'
+    assert_includes after, '今後30日 2 回'
+  end
+
+  def test_person_missing_from_the_graph_is_untouched
+    sync
+    file = path('people', '山田太郎')
+    before = File.read(file)
+    stats = sync([event('z', '2026-12-01', [att(ME), att(KEN)])].tap { |e| e }, today: '2026-12-04')
+    assert_equal before, File.read(file)
+    assert_equal 1, stats[:person][:untouched]
+  end
+
+  def test_existing_note_keeps_its_filename_and_new_names_avoid_vault_clashes
+    sync(basenames: ['山田太郎'])
+    assert File.exist?(path('people', '山田太郎 (taro-yamada)'))
+    sync(today: '2026-12-04')
+    assert_equal ['山田太郎 (taro-yamada).md'], Dir.children(File.join(@root, 'companies/example/people')).grep(/山田/)
+  end
+end
+
+class PeopleGraphCLITest < Minitest::Test
+  include PGFixtures
+  SCRIPT = File.expand_path('../skills/people-graph/scripts/people-graph', __dir__)
+
+  def setup
+    @root = Dir.mktmpdir('people-graph-cli-')
+    @bin = File.join(@root, 'bin')
+    FileUtils.mkdir_p(@bin)
+    events = [event('e1', '2026-12-01', [att(ME), att(TARO)]), event('e2', '2026-12-02', [att(ME), att(TARO)])]
+    File.write(File.join(@root, 'events.json'), JSON.generate(events))
+    profile = JSON.generate(results: "### Result 1 of 1\nName: taro\nUser ID: U2\nEmail: #{TARO}\nProfile Pic: [Photo](https://img.example/2.png)\n")
+    read = JSON.generate(result: "User ID: U2\nUsername: taro-yamada\nDisplay Name: taro\nReal Name: 山田 太郎\nEmail: #{TARO}\nBot: No\n")
+    me = JSON.generate(result: "User ID: U1\nUsername: hanako-sato\nDisplay Name: hanako\nReal Name: 佐藤 花子\nEmail: #{ME}\nBot: No\n")
+    File.write(File.join(@root, 'profiles.jsonl'), stream(['mcp__claude_ai_Slack__slack_read_user_profile', {}, blocks(me)],
+                                                          ['mcp__claude_ai_Slack__slack_search_users', { 'keywords' => ['taro-yamada'] }, blocks(profile)],
+                                                          ['mcp__claude_ai_Slack__slack_read_user_profile', { 'user_id' => 'U2' }, blocks(read)]).join("\n"))
+    File.write(File.join(@bin, 'claude'), <<~RUBY)
+      #!#{RbConfig.ruby}
+      require 'json'
+      root = #{@root.inspect}
+      prompt = ARGV[ARGV.index('-p') + 1]
+      unless prompt.include?('list_events')
+        print File.read(File.join(root, 'profiles.jsonl'))
+        exit
+      end
+      exit 3 if ENV['FAIL']
+      events = JSON.parse(File.read(File.join(root, 'events.json')))
+      prompt.scan(/startTime=(\\d{4}-\\d{2}-\\d{2})T00:00:00, endTime=(\\S+)/).each_with_index do |(day, stop), i|
+        next if day == ENV['SKIP_DAY']
+        page = { events: events.select { |e| e['start'].start_with?(day) } }
+        puts JSON.generate(type: 'assistant', message: { content: [{ type: 'tool_use', id: "c\#{i}", name: 'mcp__claude_ai_Google_Calendar__list_events', input: { 'startTime' => "\#{day}T00:00:00", 'endTime' => stop } }] })
+        puts JSON.generate(type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: "c\#{i}", content: JSON.generate(page) }] })
+      end
+      puts JSON.generate(type: 'result', result: 'done', total_cost_usd: 0.01, duration_ms: 1000, is_error: false)
+    RUBY
+    FileUtils.chmod(0o755, File.join(@bin, 'claude'))
+    File.write(File.join(@root, 'config.json'), JSON.generate(CONFIG))
+    @env = { 'PEOPLE_GRAPH_CLAUDE' => File.join(@bin, 'claude'), 'PEOPLE_GRAPH_STATE' => File.join(@root, 'state'),
+             'PEOPLE_GRAPH_LOG_DIR' => File.join(@root, 'logs'), 'PEOPLE_GRAPH_CONFIG' => File.join(@root, 'config.json'),
+             'PEOPLE_GRAPH_TODAY' => '2026-12-03', 'PEOPLE_GRAPH_VAULT' => File.join(@root, 'vault') }
+    FileUtils.mkdir_p(File.join(@root, 'vault'))
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+  end
+
+  def run_cli(*args, env: {})
+    Open3.capture3(@env.merge(env), RbConfig.ruby, SCRIPT, *args)
+  end
+
+  def test_run_with_out_writes_only_under_out
+    out = File.join(@root, 'out')
+    _, err, st = run_cli('run', '--out', out, '--sources', 'calendar,profiles')
+    assert st.success?, err
+    assert File.exist?(File.join(out, 'companies/example/people/山田太郎.md'))
+    assert_empty Dir.glob(File.join(@root, 'vault', '**', '*.md'))
+    assert_match(/calendar: ok cost=\$0\.0900/, err)
+  end
+
+  def test_failed_pass_keeps_the_previous_snapshot
+    run_cli('fetch', '--sources', 'calendar')
+    snapshot = File.join(@root, 'state/sources/calendar.json')
+    before = File.read(snapshot)
+    _, err, = run_cli('fetch', '--sources', 'calendar', env: { 'FAIL' => '1' })
+    assert_match(/calendar: failed/, err)
+    assert_equal before, File.read(snapshot)
+  end
+
+  def test_calendar_fails_when_a_day_was_not_fetched
+    _, err, = run_cli('fetch', '--sources', 'calendar', env: { 'SKIP_DAY' => '2026-12-10' })
+    assert_match(/calendar: failed \(days not fetched: 2026-12-10\)/, err)
+    refute File.exist?(File.join(@root, 'state/sources/calendar.json'))
+  end
+
+  def test_plist_runs_on_weekday_mornings
+    outp, = run_cli('plist')
+    assert_includes outp, '<string>as.asonas.people-graph</string>'
+    assert_equal 5, outp.scan('<key>Hour</key><integer>8</integer>').size
+  end
+end
