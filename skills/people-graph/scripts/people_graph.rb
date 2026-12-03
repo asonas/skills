@@ -280,15 +280,32 @@ module PeopleGraph
 
   # ---- names ----
 
+  ASIDE = /[(（【\[「][^()（）【】\[\]「」]*[)）】\]」]/
+  NAME_TOKEN = /\A[\p{Han}\p{Hiragana}\p{Katakana}ー々〆ヵヶ・]+\z/
+  ROMAJI_NAME = /\A[A-Za-z][A-Za-z .'\-]*\z/
+
+  # Slack names often carry an aside such as "（12/10不在）" or "_12/3午前休".
+  # Asides are removed before splitting on "/", so a fragment of one is
+  # never taken for a name, and a candidate whose tokens are not made of
+  # name characters falls through to the next source.
   def japanese_name(*candidates)
     candidates.compact.each do |c|
-      c.to_s.split('/').each do |part|
+      text = c.to_s
+      text = text.gsub(ASIDE, ' ') while text.match?(ASIDE)
+      text.sub(/[(（【\[「].*\z/m, '').split('/').each do |part|
         # Some profiles put romaji and kanji in one field ("taro-yamada　山田　太郎").
         tokens = part.split(/[[:space:]]+/).select { |t| t.match?(CJK) }
-        return tokens.join(' ') unless tokens.empty?
+        next if tokens.empty?
+
+        tokens = tokens.map { |t| t.gsub(/\A[A-Za-z.\-]+|[A-Za-z.\-]+\z/, '') }
+        return tokens.join(' ') if tokens.all? { |t| t.match?(NAME_TOKEN) }
       end
     end
     nil
+  end
+
+  def romaji_name(*candidates)
+    candidates.map { |v| v.to_s.strip }.find { |v| v.match?(ROMAJI_NAME) }
   end
 
   def sanitize(name)
@@ -547,7 +564,7 @@ module PeopleGraph
       jp = japanese_name(s['real_name'], s['display_name'], s['search_name'], esa['name'])
       name = jp
       if name.nil? && (s.any? || esa.any? || attempted.include?(email))
-        name = [s['real_name'], esa['name'], email.split('@').first].map(&:to_s).find { |v| !v.strip.empty? }.strip
+        name = romaji_name(s['real_name'], esa['name']) || email.split('@').first
       end
       { 'name' => name, 'spaced' => jp, 'slack' => s }
     end

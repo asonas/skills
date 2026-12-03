@@ -177,6 +177,36 @@ class PeopleGraphBuildTest < Minitest::Test
     assert_nil PeopleGraph.japanese_name('Taro Yamada')
   end
 
+  def test_japanese_name_ignores_asides_and_fragments_that_are_not_names
+    assert_nil PeopleGraph.japanese_name('taro-yamada（12/10,11は不在）')
+    assert_nil PeopleGraph.japanese_name('yamadataro_12/3午前休')
+    assert_nil PeopleGraph.japanese_name('t-yamada(在宅の日)')
+    assert_nil PeopleGraph.japanese_name('休職者_山田太郎')
+    assert_equal '山田 太郎', PeopleGraph.japanese_name('山田 太郎（12/10不在）')
+    assert_equal '山田太郎', PeopleGraph.japanese_name('山田太郎(12/3不在　17時まで)')
+    assert_equal '山田太郎', PeopleGraph.japanese_name('山田太郎（12/10')
+    assert_equal '山田太郎', PeopleGraph.japanese_name('山田太郎-taro-yamada(17時まで)')
+    assert_equal '山田 太郎', PeopleGraph.japanese_name('山田　太郎taro-yamada')
+    assert_equal '山田太郎', PeopleGraph.japanese_name('taro-yamada（12/10,11は不在）', '山田太郎')
+  end
+
+  def test_unusable_slack_names_fall_back_to_esa_then_romaji_then_the_mail_name
+    profiles = {
+      'U2' => { 'user_id' => 'U2', 'email' => TARO, 'real_name' => 'taro-yamada', 'display_name' => 'taro-yamada（12/10,11は不在）' },
+      'U3' => { 'user_id' => 'U3', 'email' => KEN, 'search_name' => 'k-suzuki(在宅の日)' },
+      'U4' => { 'user_id' => 'U4', 'email' => JIRO, 'real_name' => '休職者_山田次郎 （8/1から休み）' }
+    }
+    events = [event('a', '2026-12-01', [att(ME), att(TARO), att(KEN), att(JIRO)])]
+    snap = base_snap(events)
+    snap[:profiles] = snap[:profiles].slice('U1').merge(profiles)
+    snap[:esa] = { 'taro' => { 'name' => '山田太郎', 'email' => TARO } }
+    snap[:attempted_emails] = [ME, TARO, KEN, JIRO]
+    persons = PeopleGraph.build(snap, CONFIG, today: '2026-12-03')[:persons]
+    assert_equal '山田太郎', persons[TARO]['title']
+    assert_equal 'ken-suzuki', persons[KEN]['title']
+    assert_equal 'jiro-yamada', persons[JIRO]['title']
+  end
+
   def test_unknown_name_is_deferred_until_a_lookup_was_tried
     events = [event('a', '2026-12-01', [att(ME), att(KEN)])]
     assert_equal [KEN], build(events)[:deferred]
