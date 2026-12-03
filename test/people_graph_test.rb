@@ -465,6 +465,180 @@ class PeopleGraphSyncTest < Minitest::Test
   end
 end
 
+class PeopleGraphRecordTest < Minitest::Test
+  include PGFixtures
+
+  def setup
+    @root = Dir.mktmpdir('people-graph-records-')
+    @vault = Dir.mktmpdir('people-graph-vault-')
+    @events = [event('s_20261201T010000Z', '2026-12-01', [att(ME), att(TARO)], summary: '定例', recurring: 's_R20261201T010000'),
+               event('s_20261208T010000Z', '2026-12-08', [att(ME), att(TARO)], summary: '定例', recurring: 's_R20261201T010000'),
+               event('x1', '2026-12-02', [att(ME), att(TARO)], summary: '相談会')]
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+    FileUtils.remove_entry(@vault)
+  end
+
+  def eid(id)
+    [("#{id} #{ME}")].pack('m0').tr('+/', '-_').delete('=')
+  end
+
+  def meet(name, meeting:, date:, start:, invited:, event_id: nil, kikimimi: [])
+    list = kikimimi.map { |k| "\n- \"[[#{k}]]\"" }.join
+    attach = event_id ? "添付ファイル [#{meeting}](https://calendar.google.com/calendar/event?eid=#{eid(event_id)})\n" : ''
+    write("companies/example/meet-notes/#{name}.md", <<~MD)
+      ---
+      type: meet-notes
+      meeting: #{meeting}
+      date: '#{date}'
+      start: '#{start}'
+      kikimimi:#{list.empty? ? ' []' : list}
+      ---
+
+      招待済み #{invited.map { |e| "[#{e.split('@').first}](mailto:#{e})" }.join(' ')}
+
+      #{attach}
+      - [ ] 担当: [別の人](mailto:#{KEN})
+    MD
+  end
+
+  def kikimimi(name, event: nil, start: nil, started: '2026-12-01T10:01:00+09:00')
+    fields = { 'source' => 'kikimimi', 'title' => event || '無題', 'started' => started, 'event' => event, 'event_start' => start }
+    write("Kikimimi/#{name}.md", "---\n#{fields.compact.map { |k, v| "#{k}: \"#{v}\"\n" }.join}---\n\n# #{name}\n")
+  end
+
+  def write(rel, text)
+    path = File.join(@vault, rel)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, text)
+  end
+
+  def sync(events = @events, cache: {}, config: CONFIG)
+    graph = PeopleGraph.build(base_snap(events), config, today: '2026-12-03')
+    stats = PeopleGraph.sync(graph, root: @root, vault_basenames: [], today: '2026-12-03',
+                                    records: PeopleGraph.read_records(@vault, config), record_cache: cache)
+    [graph, stats]
+  end
+
+  def note(kind, name)
+    File.read(File.join(@root, 'companies/example', kind, "#{name}.md"))
+  end
+
+  def vault_files
+    Dir.glob("#{@vault}/**/*.md").to_h { |p| [p, File.read(p)] }
+  end
+
+  def test_meet_notes_link_invitees_and_eid_attendees_to_people_and_the_meeting
+    # TARO is not invited in the note; the calendar event behind the eid adds him.
+    meet('2026-12-01_1000_定例-gemini', meeting: '定例', date: '2026-12-01', start: '10:00', invited: [ME],
+                                         event_id: 's_20261201T010000Z')
+    graph, = sync
+    line = '  - 2026-12-01 10:00 定例: [[companies/example/meet-notes/2026-12-01_1000_定例-gemini|Gemini のメモ]]'
+    assert_includes note('people', '山田太郎'), line
+    assert_includes note('people', '佐藤花子'), line
+    assert_includes note('meetings', '定例'), line
+    assert_includes note('people', '山田太郎'), '- 会議の記録（新しい順。全 1 件）:'
+    assert_equal 1, graph[:record_stats][:linked]
+  end
+
+  def test_meet_notes_mailto_links_without_a_calendar_event
+    meet('2026-12-05_1500_雑談-gemini', meeting: '雑談', date: '2026-12-05', start: '15:00', invited: [ME, TARO])
+    sync
+    assert_includes note('people', '山田太郎'),
+                    '  - 2026-12-05 15:00 雑談: [[companies/example/meet-notes/2026-12-05_1500_雑談-gemini|Gemini のメモ]]'
+  end
+
+  def test_kikimimi_matches_the_calendar_by_event_and_start
+    kikimimi('2026-12-02_1000_相談会', event: '相談会', start: '2026-12-02T01:00:00Z', started: '2026-12-02T10:02:00+09:00')
+    kikimimi('2026-12-08_1000_定例', event: '定例', start: '2026-12-08T10:00:00+09:00', started: '2026-12-08T10:00:30+09:00')
+    sync
+    taro = note('people', '山田太郎')
+    assert_includes taro, '  - 2026-12-08 10:00 定例: [[Kikimimi/2026-12-08_1000_定例|文字起こし]]'
+    assert_includes taro, '  - 2026-12-02 10:00 相談会: [[Kikimimi/2026-12-02_1000_相談会|文字起こし]]'
+    assert_operator taro.index('2026-12-08 10:00 定例'), :<, taro.index('2026-12-02 10:00 相談会')
+    meeting = note('meetings', '定例')
+    assert_includes meeting, '[[Kikimimi/2026-12-08_1000_定例|文字起こし]]'
+    refute_includes meeting, '相談会'
+  end
+
+  def test_kikimimi_without_a_matching_event_is_not_linked
+    kikimimi('2026-11-10_1400_面接', event: 'Example社 面接', start: '2026-11-10T14:00:00+09:00')
+    kikimimi('2026-12-02_1100_相談会', event: '相談会', start: '2026-12-02T11:00:00+09:00')
+    kikimimi('2026-11-18_2100_メモ')
+    graph, = sync
+    refute_includes note('people', '山田太郎'), '会議の記録'
+    refute_includes note('people', '佐藤花子'), 'Kikimimi/'
+    assert_equal 0, graph[:record_stats][:linked]
+    assert_equal({ 'no_calendar_match' => ['Kikimimi/2026-11-10_1400_面接', 'Kikimimi/2026-12-02_1100_相談会'],
+                   'no_event' => ['Kikimimi/2026-11-18_2100_メモ'] }, graph[:record_stats][:unlinked])
+    assert_empty graph[:records]
+  end
+
+  def test_meet_notes_and_its_kikimimi_share_one_line
+    meet('2026-12-01_1000_定例-gemini', meeting: '定例', date: '2026-12-01', start: '09:58', invited: [ME, TARO],
+                                         event_id: 's_20261201T010000Z', kikimimi: ['2026-12-01_1000_定例', '2026-12-01_1030_定例'])
+    kikimimi('2026-12-01_1000_定例', event: '定例', start: '2026-12-01T10:00:00+09:00', started: '2026-12-01T10:00:30+09:00')
+    kikimimi('2026-12-01_1030_定例', started: '2026-12-01T10:30:00+09:00')
+    sync
+    assert_includes note('meetings', '定例'),
+                    '  - 2026-12-01 10:00 定例: [[companies/example/meet-notes/2026-12-01_1000_定例-gemini|Gemini のメモ]], ' \
+                    '[[Kikimimi/2026-12-01_1000_定例|文字起こし 10:00]], [[Kikimimi/2026-12-01_1030_定例|文字起こし 10:30]]'
+  end
+
+  def test_kikimimi_whose_event_differs_from_its_meet_notes_is_not_linked
+    meet('2026-12-01_1000_定例-gemini', meeting: '定例', date: '2026-12-01', start: '10:00', invited: [ME, TARO],
+                                         event_id: 's_20261201T010000Z', kikimimi: ['2026-12-02_1000_相談会'])
+    kikimimi('2026-12-02_1000_相談会', event: '相談会', start: '2026-12-02T10:00:00+09:00')
+    graph, = sync
+    refute_includes note('people', '山田太郎'), 'Kikimimi/'
+    assert_equal({ 'conflict' => ['Kikimimi/2026-12-02_1000_相談会'] }, graph[:record_stats][:unlinked])
+  end
+
+  def test_matches_survive_the_event_leaving_the_calendar_window
+    kikimimi('2026-12-02_1000_相談会', event: '相談会', start: '2026-12-02T10:00:00+09:00')
+    graph, = sync
+    cache = graph[:records]
+    assert_equal ['x1'], cache.values.map { |m| m['event_id'] }
+    graph, = sync(@events.first(2), cache: cache)
+    assert_includes note('people', '山田太郎'), '[[Kikimimi/2026-12-02_1000_相談会|文字起こし]]'
+    assert_equal cache, graph[:records]
+    # A changed event_start no longer fits the stored match.
+    kikimimi('2026-12-02_1000_相談会', event: '相談会', start: '2026-12-02T11:00:00+09:00')
+    graph, = sync(@events.first(2), cache: cache)
+    assert_empty graph[:records]
+  end
+
+  def test_long_lists_show_only_the_latest
+    meet('a-gemini', meeting: '雑談', date: '2026-12-04', start: '15:00', invited: [ME, TARO])
+    meet('b-gemini', meeting: '雑談', date: '2026-12-05', start: '15:00', invited: [ME, TARO])
+    sync(config: CONFIG.merge('record_limit' => 1))
+    taro = note('people', '山田太郎')
+    assert_includes taro, '- 会議の記録（新しい順。直近 1 件、全 2 件）:'
+    assert_includes taro, 'b-gemini'
+    refute_includes taro, 'a-gemini'
+  end
+
+  def test_rerun_changes_neither_the_graph_notes_nor_the_records
+    meet('2026-12-01_1000_定例-gemini', meeting: '定例', date: '2026-12-01', start: '10:00', invited: [ME, TARO],
+                                         event_id: 's_20261201T010000Z', kikimimi: ['2026-12-01_1000_定例'])
+    kikimimi('2026-12-01_1000_定例', event: '定例', start: '2026-12-01T10:00:00+09:00')
+    records = vault_files
+    graph, = sync
+    path = File.join(@root, 'companies/example/people/山田太郎.md')
+    File.write(path, File.read(path).sub("## メモ\n", "## メモ\n手書き\n").sub(/^updated: .*\n/) { "#{$&}rating: 3\n" })
+    before = Dir.glob("#{@root}/**/*.md").to_h { |p| [p, File.read(p)] }
+    graph2, stats = sync(cache: graph[:records])
+    assert_equal 0, stats.values.sum { |s| s[:created] + s[:updated] }
+    assert_equal before, Dir.glob("#{@root}/**/*.md").to_h { |p| [p, File.read(p)] }
+    assert_equal records, vault_files
+    assert_equal graph[:records], graph2[:records]
+    assert_includes File.read(path), "手書き"
+    assert_includes File.read(path), "rating: 3"
+  end
+end
+
 class PeopleGraphCLITest < Minitest::Test
   include PGFixtures
   SCRIPT = File.expand_path('../skills/people-graph/scripts/people-graph', __dir__)
@@ -548,6 +722,24 @@ class PeopleGraphCLITest < Minitest::Test
     assert File.exist?(File.join(@root, 'vault/companies/example/people/山田太郎.md'))
     saved = JSON.parse(File.read(File.join(@root, 'state/departments.json')))
     assert_equal ['架空本部 架空開発部'], saved.dig(TARO, 'periods').map { |p| p['name'] }
+  end
+
+  def test_records_state_is_saved_only_without_out
+    kiki = File.join(@root, 'vault/Kikimimi/2026-12-01_1000_打ち合わせ.md')
+    FileUtils.mkdir_p(File.dirname(kiki))
+    File.write(kiki, "---\nsource: kikimimi\nevent: \"打ち合わせ\"\nevent_start: \"2026-12-01T10:00:00+09:00\"\n---\n")
+    run_cli('fetch', '--sources', 'calendar,profiles')
+    records = File.join(@root, 'state/records.json')
+    out = File.join(@root, 'out')
+    _, err, st = run_cli('build', '--out', out)
+    assert st.success?, err
+    assert_match(/records: linked=1/, err)
+    refute File.exist?(records)
+    assert_includes File.read(File.join(out, 'companies/example/people/山田太郎.md')),
+                    '[[Kikimimi/2026-12-01_1000_打ち合わせ|文字起こし]]'
+    _, err, st = run_cli('build')
+    assert st.success?, err
+    assert_equal ['e1'], JSON.parse(File.read(records)).values.map { |m| m['event_id'] }
   end
 
   def test_failed_pass_keeps_the_previous_snapshot

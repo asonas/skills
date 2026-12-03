@@ -25,7 +25,9 @@ module PeopleGraph
     'esa_team' => 'sms-kaipoke',
     'esa_members_ttl_days' => 7,
     'profile_ttl_days' => 30,
-    'profile_limit' => 60
+    'profile_limit' => 60,
+    'kikimimi_dir' => 'Kikimimi',
+    'record_limit' => 10
   }.freeze
   START = '<!-- people-graph:start -->'
   FINISH = '<!-- people-graph:end -->'
@@ -582,7 +584,218 @@ module PeopleGraph
       p['teams'] = teams.select { |_, t| t['members'].include?(p['email']) }.keys.sort
     end
 
-    { self: self_email, persons: persons, teams: teams, meetings: meetings, deferred: deferred.sort, config: c }
+    events = Array(snap[:events]).reject { |ev| ev['status'] == 'cancelled' }.to_h { |ev| [ev['id'], ev] }
+    { self: self_email, persons: persons, teams: teams, meetings: meetings, deferred: deferred.sort, config: c,
+      events: events }
+  end
+
+  # ---- meeting records ----
+  #
+  # Records are notes other tools write into the Vault: Gemini's meeting
+  # notes (meet-notes-sync) and Kikimimi transcripts. They are only read.
+  # A record is linked only when its meeting is certain: the invitees a
+  # Gemini note lists, or the one calendar event that its eid, or
+  # Kikimimi's event and event_start, points to. Kikimimi also holds
+  # interviews from before joining, which match no work event and stay
+  # unlinked.
+
+  def meet_notes_dir(config)
+    config['meet_notes_dir'] || "#{config['subdir']}/meet-notes"
+  end
+
+  def read_records(vault, config)
+    c = DEFAULTS.merge(config || {})
+    return [] unless vault && File.directory?(vault)
+
+    notes = lambda do |dir|
+      Dir.glob(File.join(vault, dir, '*.md')).sort.map do |file|
+        raw, body = split_note(File.read(file))
+        [file.delete_prefix("#{vault}/").delete_suffix('.md'), frontmatter_values(raw), body.to_s]
+      end
+    end
+    meets = notes.call(meet_notes_dir(c)).filter_map do |path, fm, body|
+      next unless fm['type'] == 'meet-notes'
+
+      invited = body.each_line.find { |l| l.lstrip.start_with?('招待済み') }.to_s
+      eid = body[%r{calendar\.google\.com/calendar/event\?eid=([A-Za-z0-9_\-+/=%]+)}, 1]
+      { 'kind' => 'meet', 'path' => path, 'title' => fm['meeting'].to_s,
+        'when' => fm['date'].to_s.empty? ? '' : "#{fm['date']}T#{fm['start']}", 'event_id' => eid_event_id(eid),
+        'emails' => invited.scan(/\]\(mailto:([^)\s]+)\)/).flatten.map(&:downcase).uniq.sort,
+        'kikimimi' => Array(fm['kikimimi']).filter_map { |l| l.to_s[/\A\[\[([^\]|#]+)/, 1]&.strip } }
+    end
+    kikimimi = notes.call(c['kikimimi_dir']).filter_map do |path, fm, _|
+      next unless fm['source'] == 'kikimimi'
+
+      { 'kind' => 'kikimimi', 'path' => path, 'title' => (fm['event'] || fm['title']).to_s,
+        'when' => clock(fm['started']), 'event' => fm['event'].to_s, 'event_start' => clock(fm['event_start']) }
+    end
+    meets + kikimimi
+  end
+
+  # The eid is base64 of "<event id> <calendar address>" without padding.
+  def eid_event_id(eid)
+    return nil if eid.to_s.empty?
+
+    s = eid.to_s.gsub('%3D', '=').delete('=').tr('-_', '+/')
+    id = (s + ('=' * ((4 - (s.size % 4)) % 4))).unpack1('m').force_encoding('UTF-8').scrub.split(' ').first.to_s
+    id.match?(/\A[A-Za-z0-9_]+\z/) ? id : nil
+  end
+
+  # ISO 8601 with the offset written in the source, or '' when unparsable.
+  def clock(value)
+    return '' if value.to_s.empty?
+
+    (value.is_a?(Time) ? value : Time.iso8601(value.to_s)).iso8601
+  rescue ArgumentError
+    ''
+  end
+
+  def event_humans(ev, domain)
+    Array(ev['attendees']).reject { |a| a['resource'] }.map { |a| a['email'].to_s.downcase }
+                          .select { |e| human?(e, domain) }.uniq.sort
+  end
+
+  def instance_series(id)
+    id.to_s.match?(/_\d{8}(T\d{6}Z?)?\z/) ? id.sub(/_\d{8}(T\d{6}Z?)?\z/, '') : nil
+  end
+
+  def kikimimi_candidates(record, events)
+    return [] if record['event'].empty? || record['event_start'].empty?
+
+    want = normalize_text(record['event'])
+    at = Time.iso8601(record['event_start'])
+    events.values.select do |ev|
+      ev['start'].to_s.include?('T') && normalize_text(ev['summary']) == want && !clock(ev['start']).empty? &&
+        Time.iso8601(clock(ev['start'])) == at
+    end
+  end
+
+  # Resolves every record to the calendar event it belongs to. cache is
+  # STATE/records.json from the last run: the snapshot covers only the
+  # last 30 days, so a match found once is kept while the record's own
+  # keys (eid, or event and event_start) stay the same.
+  def resolve_records(records, events, cache, domain)
+    from_event = lambda do |ev|
+      { 'event_id' => ev['id'], 'series' => series_key(ev), 'title' => ev['summary'].to_s,
+        'when' => clock(ev['start']), 'emails' => event_humans(ev, domain) }
+    end
+    new_cache = {}
+    resolved = {}
+    records.each do |r|
+      sig = r['kind'] == 'meet' ? "eid:#{r['event_id']}" : "event:#{normalize_text(r['event'])}|#{r['event_start']}"
+      cached = cache[r['path']] if cache[r['path']].is_a?(Hash) && cache[r['path']]['sig'] == sig
+      match = nil
+      reason = nil
+      if r['kind'] == 'meet'
+        ev = events[r['event_id']] if r['event_id']
+        match = ev ? from_event.call(ev) : cached&.except('sig')
+      else
+        found = kikimimi_candidates(r, events)
+        if found.size == 1
+          match = from_event.call(found.first)
+        elsif found.size > 1
+          reason = 'ambiguous'
+        elsif cached
+          match = cached.except('sig')
+        else
+          reason = r['event'].empty? || r['event_start'].empty? ? 'no_event' : 'no_calendar_match'
+        end
+      end
+      new_cache[r['path']] = match.merge('sig' => sig) if match
+      resolved[r['path']] = { 'record' => r, 'match' => match, 'reason' => reason }
+    end
+    [resolved, new_cache]
+  end
+
+  # Groups records into meeting occurrences and attaches them to the
+  # people and recurring meetings of the graph. Sets graph[:records]
+  # (the cache to save) and graph[:record_stats].
+  def link_records(graph, records, cache)
+    domain = graph[:config]['domain']
+    resolved, new_cache = resolve_records(records, graph[:events] || {}, cache || {}, domain)
+    kiki_by_name = resolved.values.select { |x| x['record']['kind'] == 'kikimimi' }
+                           .to_h { |x| [File.basename(x['record']['path']), x] }
+    refs = Hash.new { |h, k| h[k] = [] }
+    resolved.each_value do |x|
+      next unless x['record']['kind'] == 'meet'
+
+      x['record']['kikimimi'].each { |name| refs[kiki_by_name[name]['record']['path']] << x if kiki_by_name[name] }
+    end
+
+    occurrences = {}
+    unlinked = Hash.new { |h, k| h[k] = [] }
+    resolved.each do |path, x|
+      r = x['record']
+      own = x['match']
+      emails = r['kind'] == 'meet' ? r['emails'].dup : []
+      group = nil
+      base = own
+      if r['kind'] == 'kikimimi' && !refs[path].empty?
+        ids = (refs[path].map { |m| m['match']&.dig('event_id') || m['record']['event_id'] } + [own&.dig('event_id')]).compact.uniq
+        if refs[path].size > 1 || ids.size > 1
+          unlinked['conflict'] << path
+          next
+        end
+        meet = refs[path].first
+        emails |= meet['record']['emails']
+        base ||= meet['match']
+        group = meet['match']&.dig('event_id') || meet['record']['event_id'] || meet['record']['path']
+        x['reason'] = nil
+      end
+      if x['reason']
+        unlinked[x['reason']] << path
+        next
+      end
+      emails |= base['emails'] if base
+      event_id = base&.dig('event_id') || (r['kind'] == 'meet' ? r['event_id'] : nil)
+      group ||= event_id || path
+      occ = (occurrences[group] ||= { 'key' => group, 'title' => '', 'when' => '', 'records' => [], 'emails' => [], 'series' => nil })
+      occ['title'] = base['title'] if base && !base['title'].to_s.empty?
+      occ['title'] = r['title'] if occ['title'].empty?
+      occ['when'] = base['when'] if base && !base['when'].to_s.empty?
+      occ['when'] = r['when'] if occ['when'].empty?
+      occ['series'] ||= base&.dig('series') || instance_series(event_id)
+      occ['emails'] |= emails
+      occ['records'] << r
+    end
+
+    graph[:persons].each_value { |p| p['records'] = [] }
+    graph[:meetings].each_value { |m| m['records'] = [] }
+    linked = 0
+    occurrences.each_value do |occ|
+      people = occ['emails'].select { |e| graph[:persons].key?(e) }
+      meeting = graph[:meetings][occ['series']]
+      if people.empty? && meeting.nil?
+        occ['records'].each { |r| unlinked['no_note'] << r['path'] }
+        next
+      end
+      linked += occ['records'].size
+      people.each { |e| graph[:persons][e]['records'] << occ }
+      meeting['records'] << occ if meeting
+    end
+    order = ->(list) { list.sort_by { |o| [o['when'], o['key']] }.reverse }
+    graph[:persons].each_value { |p| p['records'] = order.call(p['records']) }
+    graph[:meetings].each_value { |m| m['records'] = order.call(m['records']) }
+    graph[:records] = new_cache
+    graph[:record_stats] = { linked: linked, unlinked: unlinked.transform_values(&:sort) }
+  end
+
+  def record_lines(list, limit)
+    return [] if list.to_a.empty?
+
+    shown = list.first(limit)
+    head = shown.size < list.size ? "新しい順。直近 #{shown.size} 件、全 #{list.size} 件" : "新しい順。全 #{list.size} 件"
+    ["- 会議の記録（#{head}）:"] + shown.map do |occ|
+      kiki = occ['records'].count { |r| r['kind'] == 'kikimimi' }
+      links = occ['records'].sort_by { |r| [r['kind'] == 'meet' ? 0 : 1, r['when'], r['path']] }.map do |r|
+        label = r['kind'] == 'meet' ? 'Gemini のメモ' : '文字起こし'
+        label += " #{r['when'][11, 5]}" if r['kind'] == 'kikimimi' && kiki > 1 && !r['when'].empty?
+        "[[#{r['path']}|#{label}]]"
+      end
+      title = occ['title'].gsub(/[\[\]|]/, '').gsub(/[[:space:]]+/, ' ').strip
+      head = [occ['when'][0, 10], occ['when'][11, 5], title].compact.reject(&:empty?).join(' ')
+      "  - #{head}: #{links.join(', ')}"
+    end
   end
 
   # ---- notes ----
@@ -718,6 +931,7 @@ module PeopleGraph
       fm['self'] = true
       lines << "- 所属: #{team_names.map { |t| link(t) }.join(', ')}" unless team_names.empty?
       lines << "- 会社: #{link(c['hub'])}"
+      lines.concat(record_lines(p['records'], c['record_limit']))
       return [fm, lines]
     end
     fm.merge!('one_on_one' => p['one_on_one'], 'meetings_past' => p['past'], 'meetings_upcoming' => p['upcoming'],
@@ -730,6 +944,7 @@ module PeopleGraph
     lines << "- Slack の共通チャンネル: #{p['slack_channels'].map { |ch| "##{ch}" }.join(', ')}" unless p['slack_channels'].empty?
     lines << '- Slack の DM: あり' if p['slack_dm']
     lines << '- Slack のグループ DM: あり' if p['slack_group_dm']
+    lines.concat(record_lines(p['records'], c['record_limit']))
     [fm, lines]
   end
 
@@ -752,12 +967,13 @@ module PeopleGraph
     [fm, lines]
   end
 
-  def meeting_note(m, _graph, names)
+  def meeting_note(m, graph, names)
     fm = { 'type' => 'meeting', 'name' => m['title'], 'series_id' => m['series_id'], 'organizer' => m['organizer'],
            'attendees' => m['attendees'], 'my_status' => m['my_status'], 'past_count' => m['past_count'],
            'upcoming_count' => m['upcoming_count'], 'source' => 'people-graph' }
     lines = ['## 参加者（自動）', "- 自分の参加状態: #{m['my_status']}", "- 回数: 過去 #{m['past_count']} 回、今後 #{m['upcoming_count']} 回"]
     m['attendees'].filter_map { |e| names[:person][e] }.sort.each { |n| lines << "- #{link(n)}" }
+    lines.concat(record_lines(m['records'], graph[:config]['record_limit']))
     [fm, lines]
   end
 
@@ -794,11 +1010,12 @@ module PeopleGraph
     graph[:departments] = result
   end
 
-  def sync(graph, root:, vault_basenames:, today:, departments: {})
+  def sync(graph, root:, vault_basenames:, today:, departments: {}, records: [], record_cache: {})
     today = Date.parse(today.to_s)
     subdir = graph[:config]['subdir']
     existing = existing_notes(root, subdir)
     track_departments(graph, departments || {}, existing[:person])
+    link_records(graph, records || [], record_cache || {})
     names = assign_names(graph, existing, vault_basenames)
     stats = KINDS.keys.to_h { |k| [k, Hash.new(0)] }
     { person: [graph[:persons], :person_note], team: [graph[:teams], :team_note],
