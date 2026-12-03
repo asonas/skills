@@ -32,6 +32,22 @@ asonas に頼まれた作業が asonas 本人のものなら、追加時に `--o
 Things の項目を消しても yarukoto は変わらず、警告だけを出す。`things_id` が対応を持つ。
 Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の `things_areas` で変更できる。
 
+`watch` は、項目が待っている GitHub Issue・PR、Jira、Slack スレッドの URL を持つ YAML リスト。`url` とは別に指定する。
+`yarukoto add --watch URL --watch URL <title>` で追加し、`yarukoto set <id> watch=u1,u2` で置き換え、`watch=` で外す。
+`yarukoto watch --add <id> <url>...` は http(s) URL を重複なく追記する。
+`yarukoto watch [--dry-run] [--area A] [--anytime]` は、このマシンが受け持つ area の done・dropped 以外（proposed を含む）を平日9:00〜20:00に見回る。
+初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。項目の状態は変えない。
+GitHub は gh、Jira・Slack は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
+`--dry-run` は予定の note を表示し、項目・watch.json の更新や親方への通知をしない。`--anytime` は時間制限を外す。
+
+定期実行は、以下を確認して asonas が手で登録する。
+
+```sh
+mkdir -p ~/Library/Logs/yarukoto-watch && yarukoto watch --plist > ~/Library/LaunchAgents/as.asonas.yarukoto-watch.plist && plutil -lint ~/Library/LaunchAgents/as.asonas.yarukoto-watch.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/as.asonas.yarukoto-watch.plist
+launchctl kickstart gui/$(id -u)/as.asonas.yarukoto-watch
+launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
+```
+
 状態は `proposed`（受け入れ待ちの提案）、`todo`、`doing`（リードが作業中）、`waiting`（asonas の判断待ち）、
 `done`、`dropped`。習慣は閉じず、`ls` が今日・今週の済みかどうかを `done` / `todo` で示す。
 
