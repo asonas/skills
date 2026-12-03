@@ -369,6 +369,94 @@ class PeopleGraphSyncTest < Minitest::Test
     assert_equal 1, stats[:person][:untouched]
   end
 
+  def run_with_title(title, fetched_at, departments, today: '2026-12-20')
+    snap = base_snap(@events)
+    snap[:profiles]['U2'].merge!('title' => title, 'fetched_at' => fetched_at)
+    graph = PeopleGraph.build(snap, CONFIG, today: today)
+    stats = PeopleGraph.sync(graph, root: @root, vault_basenames: [], today: today, departments: departments)
+    [graph[:departments], stats]
+  end
+
+  def taro_note
+    text = File.read(path('people', '山田太郎'))
+    [PeopleGraph.frontmatter_values(PeopleGraph.split_note(text).first), text]
+  end
+
+  def test_transfer_closes_the_previous_department_and_keeps_handwritten_parts
+    state, = run_with_title('開発本部 / 開発部 / 第一グループ', '2026-11-20T09:00:00+09:00', {})
+    file = path('people', '山田太郎')
+    File.write(file, File.read(file).sub(/^(updated: .*\n)/, "\\1rating: 5\n").sub("## メモ\n", "## メモ\n手で書いた。\n"))
+    state, = run_with_title('開発本部 / 開発部 / 第一グループ', '2026-12-01T09:00:00+09:00', state)
+    state, = run_with_title('営業本部 / 営業企画部', '2026-12-15T09:00:00+09:00', state)
+    fm, text = taro_note
+    assert_equal '営業本部 営業企画部', fm['department']
+    assert_equal ['2026-11-20〜2026-12-01 開発本部 開発部 第一グループ', '2026-12-15〜 営業本部 営業企画部'], fm['department_history']
+    assert_includes text, "  - 2026-12-15〜: 営業本部 営業企画部\n  - 2026-11-20〜2026-12-01: 開発本部 開発部 第一グループ"
+    assert_includes text, '実際の異動日ではなく、最初の日より前の所属は分からない'
+    assert_includes text, "## メモ\n手で書いた。\n"
+    assert_equal 5, fm['rating']
+    refute_includes JSON.generate(state), '/'
+  end
+
+  def test_same_department_continues_and_rerun_changes_nothing
+    state, = run_with_title('開発本部 / 開発部', '2026-11-20T09:00:00+09:00', {})
+    # A different raw title (a new suffix) with the same department name is not a transfer.
+    state, = run_with_title('開発本部 / 開発部 / 社員番号0000002', '2026-12-10T09:00:00+09:00', state)
+    fm, before = taro_note
+    assert_equal ['2026-11-20〜 開発本部 開発部'], fm['department_history']
+    assert_equal '2026-12-10', state[TARO]['periods'].last['last']
+    again, stats = run_with_title('開発本部 / 開発部 / 社員番号0000002', '2026-12-10T09:00:00+09:00', state, today: '2026-12-21')
+    assert_equal state[TARO], again[TARO]
+    assert_equal 0, stats[:person][:updated] + stats[:person][:created]
+    assert_equal before, taro_note.last
+  end
+
+  def test_empty_title_is_unknown_and_keeps_the_last_department
+    state, = run_with_title('開発本部 / 開発部', '2026-11-20T09:00:00+09:00', {})
+    state, = run_with_title('', '2026-12-10T09:00:00+09:00', state)
+    fm, text = taro_note
+    assert_equal '開発本部 開発部', fm['department']
+    assert_equal ['2026-11-20〜 開発本部 開発部'], fm['department_history']
+    assert_includes text, '2026-12-10 以降、所属欄から部署名を取れていない'
+    # A title the rule rejects counts as unknown too.
+    state, = run_with_title('趣味はキャンプ', '2026-12-12T09:00:00+09:00', state)
+    assert_equal 1, state[TARO]['periods'].size
+    assert_equal '2026-12-10', state[TARO]['unknown_since']
+    state, = run_with_title('開発本部 / 開発部', '2026-12-18T09:00:00+09:00', state)
+    fm, text = taro_note
+    assert_equal ['2026-11-20〜 開発本部 開発部'], fm['department_history']
+    refute_includes text, '取れていない'
+    assert_equal '2026-12-18', state[TARO]['periods'].last['last']
+  end
+
+  def test_rule_or_spacing_change_with_the_same_title_is_not_a_transfer
+    title = '開発本部 / 開発部 / 第一グループ経営支援'
+    state, = run_with_title(title, '2026-11-20T09:00:00+09:00', {})
+    # Pretend an older rule produced another name from the same title.
+    state[TARO]['periods'].last['name'] = '開発本部 開発部 第一グループ経営支援'
+    state, = run_with_title(title, '2026-11-20T09:00:00+09:00', state)
+    assert_equal [{ 'name' => '開発本部 開発部 第一グループ', 'first' => '2026-11-20', 'last' => '2026-11-20' }],
+                 state[TARO]['periods']
+    # Full-width spaces and doubled separators normalize to the same title.
+    state, = run_with_title('開発本部　/　開発部 /  第一グループ経営支援', '2026-12-01T09:00:00+09:00', state)
+    assert_equal 1, state[TARO]['periods'].size
+    assert_equal ['2026-11-20〜 開発本部 開発部 第一グループ'], taro_note.first['department_history']
+  end
+
+  def test_older_observation_is_ignored
+    entry = PeopleGraph.observe_department(nil, 'A部', 'A部', '2026-12-10')
+    assert_equal entry, PeopleGraph.observe_department(entry, 'B部', 'B部', '2026-12-01')
+  end
+
+  def test_lost_state_is_rebuilt_from_the_note
+    state, = run_with_title('開発本部 / 開発部', '2026-11-20T09:00:00+09:00', {})
+    run_with_title('営業本部 / 営業企画部', '2026-12-15T09:00:00+09:00', state)
+    state, = run_with_title('営業本部 / 営業企画部', '2026-12-16T09:00:00+09:00', {})
+    assert_equal ['2026-11-20〜2026-11-20 開発本部 開発部', '2026-12-15〜 営業本部 営業企画部'],
+                 taro_note.first['department_history']
+    assert_equal '2026-12-16', state[TARO]['periods'].last['last']
+  end
+
   def test_existing_note_keeps_its_filename_and_new_names_avoid_vault_clashes
     sync(basenames: ['山田太郎'])
     assert File.exist?(path('people', '山田太郎 (taro-yamada)'))
@@ -434,6 +522,7 @@ class PeopleGraphCLITest < Minitest::Test
     assert st.success?, err
     assert File.exist?(File.join(out, 'companies/example/people/山田太郎.md'))
     assert_empty Dir.glob(File.join(@root, 'vault', '**', '*.md'))
+    assert File.exist?(File.join(@root, 'state/departments.json'))
     assert_match(/calendar: ok cost=\$0\.0900/, err)
   end
 

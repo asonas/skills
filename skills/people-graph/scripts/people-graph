@@ -324,10 +324,12 @@ module PeopleGraphCLI
     cal = load_json(snapshot_path('calendar'))
     raise 'no calendar snapshot; run fetch first' unless cal
 
-    profiles = cache['by_user_id'].transform_values { |p| p.reject { |k, _| k == 'fetched_at' } }
+    # fetched_at stays: it is the day the Slack title was observed, which
+    # the department history records.
+    members = load_json(snapshot_path('slack_members'), {})
     snap = {
       events: cal['events'], channels: load_json(snapshot_path('slack_channels'), {})['channels'],
-      members: load_json(snapshot_path('slack_members'), {})['channels'], profiles: profiles,
+      members: members['channels'], members_fetched_at: members['fetched_at'], profiles: cache['by_user_id'],
       attempted_emails: cache['by_email'].keys, esa: load_json(snapshot_path('esa_members'), {})['members'],
       self_email: ENV['PEOPLE_GRAPH_SELF'] || c['self_email']
     }
@@ -335,7 +337,10 @@ module PeopleGraphCLI
     vault = ENV['PEOPLE_GRAPH_VAULT'] || optional_vault(out)
     root = out || vault
     names = basenames(vault) + (out ? basenames(out) : [])
-    stats = PeopleGraph.sync(graph, root: root, vault_basenames: names, today: today)
+    departments_path = File.join(STATE, 'departments.json')
+    stats = PeopleGraph.sync(graph, root: root, vault_basenames: names, today: today,
+                                    departments: load_json(departments_path, {}))
+    save_json(departments_path, graph[:departments])
     line = stats.map { |k, v| "#{k}: #{v.map { |s, n| "#{s}=#{n}" }.join(' ')}" }.join(' | ')
     log "build: root=#{root} #{line}"
     stats

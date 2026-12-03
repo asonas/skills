@@ -5,9 +5,11 @@
 # meetings, and writing one Obsidian note per node. Nothing here talks to
 # the network or to Claude; the CLI in `people-graph` does that.
 require 'date'
+require 'digest'
 require 'fileutils'
 require 'json'
 require 'set'
+require 'time'
 require 'yaml'
 
 module PeopleGraph
@@ -31,7 +33,7 @@ module PeopleGraph
   KINDS = { person: 'people', team: 'teams', meeting: 'meetings' }.freeze
   KEY_FIELD = { person: 'email', team: 'team_path', meeting: 'series_id' }.freeze
   MANAGED = {
-    person: %w[type name email aliases slack_id slack_name slack_icon image department teams one_on_one
+    person: %w[type name email aliases slack_id slack_name slack_icon image department department_history teams one_on_one
                meetings_past meetings_upcoming slack_channels slack_dm slack_group_dm self source updated],
     team: %w[type name team_path parent members source updated],
     meeting: %w[type name series_id organizer attendees my_status past_count upcoming_count source updated]
@@ -300,6 +302,80 @@ module PeopleGraph
     result.match?(/社員番号|#|@|http|:|：|\p{Nd}{4}/) ? '' : result
   end
 
+  # ---- department history ----
+  #
+  # One entry per email in STATE/departments.json:
+  #   {"periods" => [{"name", "first", "last"}, ...], "digest" => ..., "unknown_since" => ...}
+  # The last period is the current department. Dates are the days the Slack
+  # title was fetched, not transfer dates. "digest" hashes the normalized raw
+  # title so that the title itself (which may hold an employee number) is
+  # not kept.
+
+  HISTORY_ITEM = /\A(\d{4}-\d{2}-\d{2})〜(\d{4}-\d{2}-\d{2})? (.+)\z/
+
+  def normalize_text(text)
+    text.to_s.unicode_normalize(:nfkc).gsub(/[[:space:]]+/, ' ').strip
+  end
+
+  def department_key(name)
+    normalize_text(name).delete(' ').downcase
+  end
+
+  def title_digest(raw)
+    Digest::SHA256.hexdigest(normalize_text(raw))[0, 16]
+  end
+
+  # A changed department is recorded only when the raw title changed too.
+  # The same title giving a different name means the extraction rule
+  # changed, so the current period is renamed instead.
+  def observe_department(entry, name, raw, seen)
+    entry = JSON.parse(JSON.generate(entry || {}))
+    periods = (entry['periods'] ||= [])
+    current = periods.last
+    seen = seen.to_s
+    return entry if current && seen < current['last']
+
+    if name.to_s.empty?
+      entry['unknown_since'] ||= seen if current
+      return entry
+    end
+    digest = title_digest(raw)
+    entry.delete('unknown_since')
+    if current.nil?
+      periods << { 'name' => name, 'first' => seen, 'last' => seen }
+    elsif entry['digest'] == digest || department_key(current['name']) == department_key(name)
+      current.merge!('name' => name, 'last' => seen)
+    else
+      periods << { 'name' => name, 'first' => seen, 'last' => seen }
+    end
+    entry['digest'] = digest
+    entry
+  end
+
+  def history_items(entry)
+    periods = Array(entry && entry['periods'])
+    periods.each_with_index.map do |p, i|
+      i == periods.size - 1 ? "#{p['first']}〜 #{p['name']}" : "#{p['first']}〜#{p['last']} #{p['name']}"
+    end
+  end
+
+  # Rebuilds an entry from a note's department_history when the state file
+  # is missing. The open period's last day is not in the note, so its first
+  # day stands in for it.
+  def entry_from_history(items)
+    periods = Array(items).filter_map do |item|
+      m = HISTORY_ITEM.match(item.to_s) or next
+      { 'name' => m[3], 'first' => m[1], 'last' => m[2] || m[1] }
+    end
+    periods.empty? ? nil : { 'periods' => periods }
+  end
+
+  def observed_date(time, fallback)
+    time.to_s.empty? ? fallback : Time.parse(time.to_s).localtime.to_date
+  rescue ArgumentError
+    fallback
+  end
+
   # ---- graph ----
 
   def human?(email, domain)
@@ -377,12 +453,17 @@ module PeopleGraph
     profiles = snap[:profiles] || {}
     by_email = {}
     (snap[:members] || {}).each_value do |entry|
-      Array(entry['members']).each { |m| by_email[m['email']] ||= m.dup unless m['email'].to_s.empty? }
+      Array(entry['members']).each do |m|
+        by_email[m['email']] ||= m.merge('title_seen' => snap[:members_fetched_at]) unless m['email'].to_s.empty?
+      end
     end
     profiles.each_value do |p|
       next if p['email'].to_s.empty?
 
-      by_email[p['email']] = (by_email[p['email']] || {}).merge(p.reject { |_, v| v.nil? || v == '' })
+      known = p.reject { |_, v| v.nil? || v == '' }
+      # The fetch also dates an empty title, unless a member list supplies one.
+      known['title_seen'] = p['fetched_at'] if known.key?('title') || by_email.dig(p['email'], 'title').to_s.empty?
+      by_email[p['email']] = (by_email[p['email']] || {}).merge(known)
     end
     esa_by_email = (snap[:esa] || {}).values.to_h { |m| [m['email'], m] }
     attempted = Set.new(snap[:attempted_emails] || [])
@@ -473,7 +554,8 @@ module PeopleGraph
         'title' => sanitize(d['name'].gsub(/[[:space:]]+/, '')), 'spaced' => d['spaced'],
         'slack_id' => s['user_id'].to_s, 'slack_username' => s['username'].to_s,
         'slack_name' => s['display_name'].to_s.empty? ? s['username'].to_s : s['display_name'].to_s,
-        'slack_icon' => s['icon'].to_s, 'department' => department(s['title']),
+        'slack_icon' => s['icon'].to_s, 'department' => department(s['title']), 'title_raw' => s['title'].to_s,
+        'title_seen' => observed_date(s['title_seen'], today),
         'slack_channels' => shared[email].uniq.sort, 'slack_dm' => p['slack_dm'] == true,
         'slack_group_dm' => p['slack_group_dm'] == true
       )
@@ -624,7 +706,14 @@ module PeopleGraph
       'department' => p['department'], 'teams' => team_names, 'source' => 'people-graph'
     }
     fm['image'] = p['slack_icon'] unless p['slack_icon'].to_s.empty?
+    entry = p['department_entry']
+    history = history_items(entry)
+    unless history.empty?
+      fm['department'] = entry['periods'].last['name']
+      fm['department_history'] = history
+    end
     lines = ['## 関係（自動）']
+    lines.concat(department_lines(entry, history))
     if p['self']
       fm['self'] = true
       lines << "- 所属: #{team_names.map { |t| link(t) }.join(', ')}" unless team_names.empty?
@@ -642,6 +731,16 @@ module PeopleGraph
     lines << '- Slack の DM: あり' if p['slack_dm']
     lines << '- Slack のグループ DM: あり' if p['slack_group_dm']
     [fm, lines]
+  end
+
+  def department_lines(entry, history)
+    return [] if history.empty?
+
+    lines = ['- 部署の記録（people-graph が Slack の所属欄を取得した日。実際の異動日ではなく、最初の日より前の所属は分からない）:']
+    if entry['unknown_since']
+      lines << "  - #{entry['unknown_since']} 以降、所属欄から部署名を取れていない。下の最新の部署は最後に分かったもの"
+    end
+    lines + history.reverse.map { |item| "  - #{item.sub(' ', ': ')}" }
   end
 
   def team_note(t, graph, names)
@@ -677,10 +776,29 @@ module PeopleGraph
     existing ? :updated : :created
   end
 
-  def sync(graph, root:, vault_basenames:, today:)
+  # Updates each person's department entry and stores the whole map in
+  # graph[:departments], which the CLI saves for the next run. Entries of
+  # people not in the graph are kept as they were.
+  def track_departments(graph, departments, existing_people)
+    result = departments.dup
+    graph[:persons].each do |email, p|
+      entry = result[email]
+      if entry.nil? && existing_people[email]
+        raw, = split_note(File.read(existing_people[email]))
+        entry = entry_from_history(frontmatter_values(raw)['department_history'])
+      end
+      entry = observe_department(entry, p['department'], p['title_raw'], p['title_seen'])
+      result[email] = entry unless entry['periods'].empty?
+      p['department_entry'] = entry
+    end
+    graph[:departments] = result
+  end
+
+  def sync(graph, root:, vault_basenames:, today:, departments: {})
     today = Date.parse(today.to_s)
     subdir = graph[:config]['subdir']
     existing = existing_notes(root, subdir)
+    track_departments(graph, departments || {}, existing[:person])
     names = assign_names(graph, existing, vault_basenames)
     stats = KINDS.keys.to_h { |k| [k, Hash.new(0)] }
     { person: [graph[:persons], :person_note], team: [graph[:teams], :team_note],
