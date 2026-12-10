@@ -164,6 +164,31 @@ class YarukotoWatchTest < Minitest::Test
     assert_equal 5, Dir.glob(File.join(@state, 'watch-logs', '*.jsonl')).size
   end
 
+  def test_slack_only_notifies_for_reply_count_or_valid_timestamp_changes
+    id = create(SLACK)
+    slack = {url: SLACK, kind: 'slack', reply_count: 15, latest_reply_ts: '', latest_reply_author: 'b'}
+    remote([slack])
+    run_yk('watch')
+    original = text(id)
+    refute_includes original, '返信'
+    ['取得不能: concise形式の出力にtsが含まれない', '', '1796197320.803799',
+     nil, '1', '1796197320.803799'].each do |ts|
+      remote([slack.merge(latest_reply_ts: ts)])
+      run_yk('watch')
+      assert_equal original, text(id)
+      snapshot = JSON.parse(state).fetch(SLACK).fetch('snapshot')
+      if ts.nil?
+        assert_nil snapshot['latest_reply_ts']
+      else
+        assert_equal ts, snapshot['latest_reply_ts']
+      end
+    end
+    remote([slack.merge(latest_reply_ts: '1796197321.803799')])
+    run_yk('watch')
+    assert_includes text(id), 'b が返信（返信 15→15）'
+    assert_equal 1, text(id).scan('返信 15→15').size
+  end
+
   def test_hours_areas_closed_items_and_anytime
     create(GH, JIRA)
     %w[2026-12-05T10:00:00+09:00 2026-12-03T08:59:00+09:00 2026-12-03T20:01:00+09:00].each do |time|
