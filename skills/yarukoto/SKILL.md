@@ -32,12 +32,19 @@ asonas に頼まれた作業が asonas 本人のものなら、追加時に `--o
 Things の項目を消しても yarukoto は変わらず、警告だけを出す。`things_id` が対応を持つ。
 Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の `things_areas` で変更できる。
 
-`watch` は、項目が待っている GitHub Issue・PR、Jira、Slack スレッドの URL を持つ YAML リスト。`url` とは別に指定する。
+`watch` は、項目が待っている GitHub Issue・PR、Jira、Slack スレッド、esa 記事の URL を持つ YAML リスト。`url` とは別に指定する。
 `yarukoto add --watch URL --watch URL <title>` で追加し、`yarukoto set <id> watch=u1,u2` で置き換え、`watch=` で外す。
 `yarukoto watch --add <id> <url>...` は http(s) URL を重複なく追記する。
 `yarukoto watch [--dry-run] [--area A] [--anytime]` は、このマシンが受け持つ area の done・dropped 以外（proposed を含む）を平日9:00〜20:00に見回る。
 初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。項目の状態は変えない。
-GitHub は gh、Jira・Slack は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
+GitHub は gh、Jira・Slack・esa は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
+esa は `https://<team>.esa.io/posts/<番号>` のコメントと本文の更新を知らせる。
+`yarukoto watch --subscribe URL... [--area A] [--from SOURCE]` は項目に属さない購読を追加する。
+area は work・personal のいずれかで、省略時はこのマシンの受け持ちが1つの場合だけそれを使う。
+購読は Vault の `<store_dir>/yarukoto-subscriptions.md` の frontmatter に保存し、変化は同じファイルの `## やりとり` に記録して親方に知らせる。
+この記録は Obsidian Sync を通じて Muse や他のマシンからも見える。
+`yarukoto watch --unsubscribe URL...` は記録を残して購読を外し、`yarukoto watch --subscriptions [--json]` は一覧を表示する。
+見回る購読はこのマシンが受け持つ area に限り、項目と同じ URL は一度だけ取得する。
 `--dry-run` は予定の note を表示し、項目・watch.json の更新や親方への通知をしない。`--anytime` は時間制限を外す。
 
 定期実行は、以下を確認して asonas が手で登録する。
