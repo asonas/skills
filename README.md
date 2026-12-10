@@ -62,6 +62,7 @@ bash test/herdr_lead_muse_task_test.sh
 mise exec -- ruby test/vault_state_test.rb
 mise exec -- ruby test/meet_notes_sync_test.rb
 mise exec -- ruby test/yarukoto_test.rb
+mise exec -- ruby test/yarukoto_watch_test.rb
 ```
 
 Tests use synthetic fixtures and temporary directories, not the personal Vault. Validate skill metadata and inspect references before publishing, and check the manifests with `claude plugin validate .`.
