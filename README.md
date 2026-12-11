@@ -49,6 +49,10 @@ herdr-lead --muse-task notify--> oyakata --> results written back to the item
 
 The decision records behind this setup are private and live in the Vault.
 
+## Work map
+
+`work-map` grows a JSON Canvas in the Vault that maps people, teams, features and terms at work, from Kikimimi meeting summaries. The agent running the skill writes a proposal, and the `bin/work-map` command of the private context-board repository checks it, previews it and writes only the operations asonas accepts. Settings, including where context-board is checked out, live in `~/.config/work-map/config.json`; the skill holds no paths.
+
 ## Private runtime data
 
 Skills may contain personal workflow conventions, but must not contain conversation exports, internal project records, search results, or real benchmark questions. Keep those in the local Vault. Wiki inspection records use `.agent-state/wiki-update/`; search benchmark data uses `.agent-state/vault-rag/`.
