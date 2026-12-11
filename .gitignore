@@ -1,3 +1,4 @@
 /.worktrees/
 **/.agent-state/
 **/__pycache__/
+/.claude/worktrees/
