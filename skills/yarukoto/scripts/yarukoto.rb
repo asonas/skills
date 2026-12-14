@@ -332,6 +332,7 @@ module Yarukoto
     end
     puts "id: #{id}", "area: #{data['area']}", "status: #{data['status']}", "path: #{path_for(id)}"
     nudge('new', id, data)
+    id
   rescue Date::Error
     raise Error, "invalid date: #{opts[:due]} (YYYY-MM-DD)"
   end
@@ -946,6 +947,7 @@ module Yarukoto
       yarukoto watch [--dry-run] [--area A] [--anytime]  check external changes on weekdays 9:00–20:00
       yarukoto watch --add <id> <url>...  append unique http(s) URLs to the watch YAML list
       yarukoto watch --plist             print launchd configuration; see SKILL.md for installation
+      yarukoto board [--port N]          open a local kanban server (default: 4848)
 
     watch stores URLs as a YAML list, separately from url; set ID watch=u1,u2 replaces it, watch= removes it.
     The first check records only; later changes add a watch note and notify oyakata without changing status.
@@ -975,6 +977,9 @@ module Yarukoto
     when 'parent' then parent(rest)
     when 'things-sync' then things_sync(rest)
     when 'watch' then watch(rest)
+    when 'board'
+      require_relative 'yarukoto_board'
+      Board.run(rest)
     when '-h', '--help', 'help' then puts USAGE
     else
       warn USAGE

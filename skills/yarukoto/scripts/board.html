@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>やること</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#292e2c;background:#f2f4f1;font-size:15px}*{box-sizing:border-box}body{max-width:1400px;margin:auto;padding:32px}header{display:flex;align-items:center;justify-content:space-between;gap:16px}h1{font-size:24px}button,input,select{font:inherit}button,select,input{border:1px solid #d5dbd6;border-radius:10px;background:#fff;padding:10px;min-width:0}button{cursor:pointer}button:hover{background:#e8efea}button:disabled{opacity:.5;cursor:wait}:focus-visible{outline:3px solid #397f67;outline-offset:3px}form{display:flex;gap:8px;align-items:end;flex-wrap:wrap;background:#fff;padding:16px;border-radius:18px;margin:12px 0}label{font-size:12px;display:flex;flex-direction:column;gap:5px}label.title{flex:1;min-width:200px}#title{width:100%}#add{background:#284f40;color:white;border-color:#284f40}#error{color:#a12621;min-height:1.5em;margin:8px}header label{flex-direction:row;align-items:center;font-size:13px}.band{background:#e6ece7;border:1px solid #dae1db;border-radius:22px;padding:22px;margin:18px 0}.band[data-band=doing]{background:#e1eee8}.band[data-band=waiting]{background:#edeae0}h2{font-size:18px;margin:0 0 18px;display:flex;align-items:center;gap:10px}.badge{font-size:12px;background:#fff9;border-radius:20px;padding:3px 9px}.columns{display:grid;grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:18px}h3{font-size:13px;font-weight:500;color:#59645d;margin:0 0 10px}.card{background:#fffefb;border:1px solid #dfe4de;border-radius:16px;padding:16px;margin-bottom:10px;display:flex;gap:12px;box-shadow:0 2px 3px #243a2910;overflow-wrap:anywhere}.action{border-radius:50%;width:32px;height:32px;flex-shrink:0;padding:0;background:#e2ebdf;color:#284f40}.content{min-width:0;flex:1}.card strong{line-height:1.6}.summary{color:#6a736c;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:5px 0}.meta,.links{font-size:12px;margin:8px 0}.overdue{color:#aa3027}.links{display:flex;gap:10px;flex-wrap:wrap}a{color:#365f4d}.status{font-size:12px;padding:4px 7px}.empty{font-size:13px;color:#68746b;margin:8px 0}.habit{color:#59645d;font-size:12px;margin-top:4px}@media(max-width:700px){body{padding:16px}header{align-items:start;flex-direction:column;gap:0}.columns{grid-template-columns:1fr}.band{padding:16px}form label:not(.title){flex:1}form select,form input{width:100%}}
+[hidden]{display:none!important}
+header>*,form>*,.columns>*,.card>*{min-width:0}
+.content>strong{display:block}
+.status{display:block;max-width:100%;margin-top:8px}
+.overdue::before{content:"";display:inline-block;width:12px;height:12px;margin-right:4px;vertical-align:-1px;background:currentColor;clip-path:polygon(50% 0,100% 100%,0 100%)}
+@media(max-width:700px){
+  body{width:100%}
+  form{display:grid;grid-template-columns:minmax(0,1fr)}
+  form label,form label.title{min-width:0;width:100%}
+  form input,form select,form button{min-width:0;max-width:100%;width:100%}
+  .columns{grid-template-columns:minmax(0,1fr)}
+}
+</style>
+<header><h1>やること</h1><label><input id="closed" type="checkbox">完了・取り消しも表示</label></header>
+<form id="form">
+  <label class="title">やること<input id="title" placeholder="やることを入力" required></label>
+  <label>区分<select id="area"><option value="work">仕事</option><option value="personal">個人</option><option value="">未分類</option></select></label>
+  <label>種類<select id="kind"><option value="task">タスク</option><option value="habit">習慣</option><option value="read-later">あとで読む</option></select></label>
+  <label id="initial-label">状態<select id="initial"><option value="todo">やる</option><option value="doing">やってる</option><option value="waiting">待ち</option><option value="proposed">提案</option></select></label>
+  <label>期日<input id="due" type="date"></label><button id="add" type="submit">+ 追加</button>
+</form>
+<p id="error" role="alert"></p><main id="board" aria-label="やること一覧"></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const labels={proposed:'提案',todo:'やる',doing:'やってる',waiting:'待ち',done:'完了',dropped:'取り消し'};
+const areas={work:'仕事',personal:'個人',unsorted:'未分類'};
+let snapshot={items:[],today:''}, sequence=0;
+function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
+async function api(path,body){const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error||'読み込みに失敗しました');return data;}
+async function reload(){const ticket=++sequence;try{const data=await api('/api/items');if(ticket===sequence){snapshot=data;render();}}catch(error){$('error').textContent=error.message;}}
+async function change(path,body,control){control.disabled=true;$('error').textContent='';try{await api(path,body);await reload();return true;}catch(error){$('error').textContent=error.message;await reload();return false;}finally{control.disabled=false;}}
+function card(item){
+  const node=el('article',undefined,'card');node.title=item.id;
+  const habit=item.kind==='habit', complete=habit&&item.state==='done';
+  const play=item.kind==='task'&&['todo','waiting','proposed'].includes(item.status);
+  const action=el('button',play?'▶':'✓','action');action.type='button';action.setAttribute('aria-label',play?'開始する':habit?'今期の完了を記録':'完了にする');action.setAttribute('aria-pressed',String(!!complete));
+  action.addEventListener('click',()=>change(`/api/items/${encodeURIComponent(item.id)}/${play?'status':'done'}`,play?{status:'doing'}:{},action));node.append(action);
+  const content=el('div',undefined,'content');content.append(el('strong',item.title));
+  if(item.summary)content.append(el('p',item.summary,'summary'));
+  if(habit)content.append(el('p',`${item.cycle==='weekly'?'毎週':'毎日'} · ${complete?'完了':'未完了'}`,'habit'));
+  if(item.due&&/^\d{4}-\d{2}-\d{2}$/.test(item.due)){
+    const days=Math.round((Date.parse(snapshot.today+'T00:00:00Z')-Date.parse(item.due+'T00:00:00Z'))/86400000);
+    const parts=item.due.split('-').map(Number);content.append(el('p',`${parts[1]}/${parts[2]}${days>0?`（${days}日過ぎ）`:''}`,days>0?'meta overdue':'meta'));
+  }
+  const links=el('div',undefined,'links');
+  for(const value of [item.url,...(Array.isArray(item.watch)?item.watch:[])]){try{const url=new URL(value);if(!['http:','https:'].includes(url.protocol))continue;let label=url.hostname;if(url.hostname==='github.com'){if(/^\/[^/]+\/[^/]+\/issues\//.test(url.pathname))label='Issue';if(/^\/[^/]+\/[^/]+\/pull\//.test(url.pathname))label='PR';}const link=el('a',label);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';links.append(link);}catch{}}
+  if(links.childNodes.length)content.append(links);
+  const select=el('select',undefined,'status');select.setAttribute('aria-label',`${item.title}の状態`);
+  for(const [value,label] of Object.entries(labels)){const option=el('option',label);option.value=value;select.append(option);}select.value=item.status;
+  select.addEventListener('change',()=>change(`/api/items/${encodeURIComponent(item.id)}/status`,{status:select.value},select));content.append(select);node.append(content);return node;
+}
+function render(){
+  const shown=snapshot.items.filter(item=>!['done','dropped'].includes(item.status));
+  const bands=['doing','waiting','todo','proposed'].map(state=>[state,labels[state],shown.filter(item=>item.kind==='task'&&item.state===state)]);
+  bands.push(['habit','習慣',shown.filter(item=>item.kind==='habit')],['read-later','あとで読む',shown.filter(item=>item.kind==='read-later')]);
+  if($('closed').checked)for(const state of ['done','dropped'])bands.push([state,labels[state],snapshot.items.filter(item=>item.status===state)]);
+  const all=bands.flatMap(band=>band[2]), columns=all.some(item=>item.area==='unsorted')?Object.keys(areas):['work','personal'];
+  const fragment=document.createDocumentFragment();
+  for(const [key,label,items] of bands){const band=el('section',undefined,'band');band.dataset.band=key;const heading=el('h2',label);heading.append(el('span',String(items.length),'badge'));band.append(heading);if(!items.length){band.append(el('p','まだありません','empty'));}else{const grid=el('div',undefined,'columns');grid.style.setProperty('--columns',columns.length);for(const area of columns){const column=el('div');column.append(el('h3',areas[area]));for(const item of items.filter(item=>item.area===area))column.append(card(item));grid.append(column);}band.append(grid);}fragment.append(band);}
+  $('board').replaceChildren(fragment);
+}
+try{$('closed').checked=localStorage.getItem('yarukoto-closed')==='true';}catch{}
+$('closed').addEventListener('change',()=>{try{localStorage.setItem('yarukoto-closed',String($('closed').checked));}catch{}render();});
+$('kind').addEventListener('change',()=>{$('initial-label').hidden=$('kind').value!=='task';});
+$('form').addEventListener('submit',async event=>{event.preventDefault();const data={title:$('title').value,kind:$('kind').value,area:$('area').value,due:$('due').value,status:$('kind').value==='task'?$('initial').value:'todo'};if(await change('/api/items',data,$('add'))){$('title').value='';$('title').focus();}});
+window.addEventListener('focus',reload);setInterval(reload,30000);reload();
+</script>
+</html>
