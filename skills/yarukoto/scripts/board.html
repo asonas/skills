@@ -79,7 +79,14 @@
       </div>
       <fieldset id="fields">
         <label class="wide">題名<input id="title" required autofocus placeholder="やることを入力"></label>
-        <label class="wide">本文<textarea id="body" rows="4"></textarea></label>
+        <div class="wide body-field">
+          <div class="body-top">
+            <label for="body">本文</label>
+            <button id="body-toggle" type="button">編集</button>
+          </div>
+          <div id="body-view" class="markdown" tabindex="0" role="group" aria-label="本文の表示" hidden></div>
+          <textarea id="body" rows="10"></textarea>
+        </div>
         <label>区分<select id="area">
           <option value="work">仕事</option><option value="personal">個人</option><option value="unsorted">未分類</option>
         </select></label>

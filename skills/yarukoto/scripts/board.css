@@ -188,6 +188,33 @@ fieldset :is(input, textarea, select) {
   background: var(--surface);
 }
 textarea { resize: vertical; line-height: 1.6; }
+.body-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.body-top { display: flex; align-items: center; justify-content: space-between; min-height: 24px; }
+#body-toggle { font-size: 13px; color: var(--accent); padding: 2px 8px; margin-right: -8px; }
+#body-toggle:hover { background: var(--hover); }
+.markdown {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  max-height: min(52dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.markdown > * { margin: 0; }
+.markdown > * + * { margin-top: 10px; }
+.markdown :is(h3, h4, h5, h6) { font-size: 15px; line-height: 1.4; }
+.markdown > :is(h3, h4, h5, h6):not(:first-child) { margin-top: 18px; }
+.markdown :is(ul, ol) { padding-left: 1.4em; }
+.markdown li + li { margin-top: 4px; }
+.markdown li:has(> input) { list-style: none; margin-left: -1.4em; }
+.markdown li > input { width: auto; min-height: 0; padding: 0; margin: 0 4px 0 0; vertical-align: -1px; }
+.markdown blockquote { padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.markdown code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--page); border-radius: 4px; padding: 1px 4px; }
+.markdown pre { font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--page); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre; }
+.markdown a { color: var(--accent); }
+.markdown .field > strong:first-child { display: block; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .dialog-actions { gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 24px; }
 #refresh { margin-right: auto; color: var(--accent); }
 #save { min-width: 90px; }

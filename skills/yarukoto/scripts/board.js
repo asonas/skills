@@ -247,6 +247,117 @@ function render() {
   $('board').replaceChildren(board);
 }
 
+// Inline Markdown: `code`, **bold**, [text](http…) and bare http(s) URLs. Everything else stays text.
+function inline(text) {
+  const nodes = [];
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>「」、。）)]+)/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    if (match[1] != null) nodes.push(el('code', match[1]));
+    else if (match[2] != null) nodes.push(el('strong', match[2]));
+    else {
+      const anchor = el('a', match[3] ?? match[5]);
+      anchor.href = match[4] ?? match[5];
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      nodes.push(anchor);
+    }
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+// Agents write a body as one line of labelled statements: "理由: …。完了の条件: …。やり方: …".
+// The view starts a paragraph at each label, so the statements can be told apart. The text is not changed.
+const fieldLabel = /^([^\s。:：、「」（）()]{2,12})[:：]\s+(.*)$/;
+const fieldBoundary = /(?<=。)\s*(?=[^\s。:：、「」（）()]{2,12}[:：]\s)/;
+
+// Block Markdown for reading an item's body: headings, lists, quotes, fenced code and paragraphs.
+// A line break inside a paragraph is kept, because bodies are also written one statement per line.
+function markdown(source) {
+  const root = document.createDocumentFragment();
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  let paragraph = null;
+  let list = null;
+  const close = () => { paragraph = null; list = null; };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const fence = line.match(/^\s*(```|~~~)/);
+    if (fence) {
+      close();
+      const code = [];
+      while (++index < lines.length && !lines[index].trimStart().startsWith(fence[1])) code.push(lines[index]);
+      root.append(el('pre', code.join('\n')));
+      continue;
+    }
+    if (!line.trim()) { close(); continue; }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      close();
+      const node = el('h' + Math.min(heading[1].length + 2, 6));
+      node.append(...inline(heading[2]));
+      root.append(node);
+      continue;
+    }
+    const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      const tag = /\d/.test(item[2]) ? 'ol' : 'ul';
+      const depth = Math.floor(item[1].replace(/\t/g, '  ').length / 2);
+      if (!list || list.tag !== tag) {
+        list = { tag, node: el(tag) };
+        root.append(list.node);
+      }
+      const node = el('li');
+      if (depth) node.style.marginInlineStart = depth * 1.2 + 'em';
+      const check = item[3].match(/^\[([ xX])\]\s+(.*)$/);
+      if (check) {
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = check[1] !== ' ';
+        box.disabled = true;
+        node.append(box, ' ');
+      }
+      node.append(...inline(check ? check[2] : item[3]));
+      list.node.append(node);
+      paragraph = null;
+      continue;
+    }
+    const quote = line.match(/^>\s?(.*)$/);
+    const parts = quote ? [] : line.trim().split(fieldBoundary);
+    if (parts.length > 1 || fieldLabel.test(parts[0] || '')) {
+      close();
+      for (const part of parts) {
+        const field = part.match(fieldLabel);
+        const node = el('p', null, field ? 'field' : '');
+        if (field) node.append(el('strong', field[1]));
+        node.append(...inline(field ? field[2] : part));
+        root.append(node);
+      }
+      continue;
+    }
+    const tag = quote ? 'blockquote' : 'p';
+    if (!paragraph || paragraph.localName !== tag) {
+      list = null;
+      paragraph = el(tag);
+      root.append(paragraph);
+    } else {
+      paragraph.append(el('br'));
+    }
+    paragraph.append(...inline(quote ? quote[1] : line.trim()));
+  }
+  return root;
+}
+
+function showBody(reading) {
+  $('body-view').replaceChildren(reading ? markdown($('body').value) : '');
+  $('body-view').hidden = !reading;
+  $('body').hidden = reading;
+  $('body-toggle').hidden = !reading && !$('body').value.trim();
+  $('body-toggle').textContent = reading ? '編集' : '表示';
+}
+
 let editing = null;
 let initial = {};
 let opening = 0;
@@ -281,6 +392,7 @@ function showEditor(item) {
   for (const key of ['title', 'body', 'due', 'url']) $(key).value = item[key] || '';
   updateKind();
   initial = values();
+  showBody(Boolean($('body').value.trim()));
   if (!editor.open) editor.showModal();
   editor.scrollTop = 0;
   $('title').focus();
@@ -358,6 +470,12 @@ $('form').addEventListener('submit', async event => {
 });
 
 $('kind').addEventListener('change', updateKind);
+$('body-toggle').addEventListener('click', () => {
+  const reading = $('body-view').hidden;
+  showBody(reading);
+  if (!reading) $('body').focus();
+});
+$('body').addEventListener('input', () => { $('body-toggle').hidden = !$('body').value.trim(); });
 $('dismiss').addEventListener('click', closeEditor);
 $('cancel').addEventListener('click', closeEditor);
 editor.addEventListener('cancel', event => {
