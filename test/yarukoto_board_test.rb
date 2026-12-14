@@ -22,9 +22,12 @@ class YarukotoBoardTest < Minitest::Test
     FileUtils.mkdir_p(bin)
     File.write(File.join(bin, 'hc'), "#!/bin/sh\necho '{\"terminals\":[],\"labels\":{}}'\n")
     FileUtils.chmod(0o755, File.join(bin, 'hc'))
+    File.write(File.join(bin, 'claude'), "#!/bin/sh\nexit 99\n")
+    FileUtils.chmod(0o755, File.join(bin, 'claude'))
     @env = { 'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'YARUKOTO_DIR' => @store,
              'YARUKOTO_STATE' => File.join(@root, 'state'), 'CLAUDECODE' => nil,
              'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac' }
+    @env['YARUKOTO_CLAUDE'] = File.join(bin, 'claude')
     ENV.each_key { |key| @env[key] = nil if key.start_with?('CODEX_') }
   end
 
@@ -52,7 +55,7 @@ class YarukotoBoardTest < Minitest::Test
 
   def start(env = {}, unsetenv_others: false)
     @stderr = File.open(File.join(@root, 'server.log'), 'w+')
-    child_env = unsetenv_others ? env : @env.merge(env)
+    child_env = unsetenv_others ? env.merge('YARUKOTO_CLAUDE' => @env.fetch('YARUKOTO_CLAUDE')) : @env.merge(env)
     @stdin, @stdout, @process = Open3.popen2(child_env, RbConfig.ruby, SCRIPT, 'board', '--port', '0', err: @stderr, unsetenv_others: unsetenv_others)
     line = Timeout.timeout(8) { @stdout.gets }
     assert_match(%r{\Ayarukoto board: http://127\.0\.0\.1:\d+/\n\z}, line, File.read(@stderr.path))
@@ -203,6 +206,20 @@ class YarukotoBoardTest < Minitest::Test
     response = request('/api/items', body: { title: 'x' }, headers: { 'Origin' => "http://localhost:#{@uri.port}" })
     assert_equal '200', response.code
     assert_includes File.read(File.join(File.dirname(SCRIPT), 'yarukoto_board.rb')), "TCPServer.new('127.0.0.1', port)"
+  end
+
+  def test_snoozed_items_are_listed_and_can_only_be_woken_from_board
+    id = seed('--area', 'personal', 'Results')
+    cli('snooze', id, '--mail', 'from:@mymc.clinic')
+    start
+    rows = JSON.parse(request('/api/items').body).fetch('items')
+    row = rows.find { |d| d['id'] == id }
+    assert_equal 'snoozed', row['status']
+    assert_equal 'from:@mymc.clinic', row.dig('wake', 'mail')
+    assert_equal '400', request("/api/items/#{id}/status", body: { status: 'snoozed' }).code
+    assert_equal '400', request('/api/items', body: { title: 'x', status: 'snoozed' }).code
+    assert_equal 'todo', post("/api/items/#{id}/status", { status: 'todo' })['status']
+    refute stored(id).key?('wake')
   end
 
   def test_bounded_http_parser_recovers_from_malformed_requests

@@ -8,7 +8,7 @@ module Yarukoto
     module_function
 
     def item(data, body)
-      keys = %w[id kind title status due url repo owner cycle last_done from]
+      keys = %w[id kind title status due url repo owner cycle last_done from wake]
       keys.to_h { |key| [key, data[key]] }.merge(
         'area' => Yarukoto.area_of(data), 'state' => Yarukoto.effective_status(data),
         'watch' => Array(data['watch']),

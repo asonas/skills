@@ -31,6 +31,7 @@ class YarukotoWatchTest < Minitest::Test
     fake('claude', <<~'RUBY')
       root = ENV.fetch('FAKE_ROOT')
       File.open(File.join(root, 'calls'), 'a') { |f| f.puts 'claude' }
+      File.write(File.join(root, 'claude-args.json'), JSON.generate(ARGV))
       abort 'failed' if ENV['CLAUDE_FAIL']
       puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', content: 'data'}]}) unless ENV['NO_TOOL']
       puts JSON.generate(type: 'result', result: File.read(File.join(root, 'claude.json')))
@@ -86,6 +87,128 @@ class YarukotoWatchTest < Minitest::Test
 
   def remote(rows)
     File.write(File.join(@root, 'claude.json'), JSON.generate(rows))
+  end
+
+  def sleeping(wake = {}, area: 'work', urls: [], **conditions)
+    id = create(*urls, status: 'snoozed')
+    data, body = Yarukoto.parse(text(id))
+    data['area'] = area
+    data['wake'] = { 'since' => '2026-12-02T10:00:00+09:00' }.merge(wake).merge(conditions)
+    File.write(File.join(@store, "#{id}.md"), Yarukoto.render(data, body))
+    id
+  end
+
+  def test_due_wake_is_atomic_notifies_once_and_does_not_call_claude
+    id = sleeping('at' => '2026-12-03T10:00:00+09:00', 'mail' => 'results')
+    run_yk('watch')
+    data, = Yarukoto.parse(text(id))
+    assert_equal 'todo', data['status']
+    refute data.key?('wake')
+    assert_includes text(id), 'watch: 寝かせ明け: 時刻 2026-12-03T10:00:00+09:00 を過ぎた'
+    assert_empty calls
+    sends = File.readlines(File.join(@root, 'hc')).grep(/^send /)
+    assert_equal 1, sends.size
+    assert_includes sends.first, 'status=todo from=watch'
+    run_yk('watch')
+    assert_equal sends, File.readlines(File.join(@root, 'hc')).grep(/^send /)
+  end
+
+  def test_future_and_local_midnight_wake_boundary
+    id = sleeping('at' => '2026-12-04')
+    before = text(id)
+    run_yk('watch', '--anytime', env: { 'TZ' => 'Asia/Tokyo', 'YARUKOTO_NOW' => '2026-12-03T23:59:59+09:00' })
+    assert_equal before, text(id)
+    assert_empty calls
+    run_yk('watch', '--anytime', env: { 'TZ' => 'Asia/Tokyo', 'YARUKOTO_NOW' => '2026-12-04T00:00:00+09:00' })
+    assert_equal 'todo', Yarukoto.parse(text(id)).first['status']
+    assert_empty calls
+  end
+
+  def test_remote_wake_batches_read_only_conditions_and_records_reason
+    id = sleeping('mail' => 'from:@mymc.clinic', 'note' => '健診の結果が届いたら')
+    other = sleeping('calendar' => '健診', 'slack' => SLACK, 'at' => '2027-03-14')
+    remote([{id: id, met: true, reason: "clinic 結果\n2026-12-03"}, {id: other, met: false}])
+    run_yk('watch')
+    assert_equal ['claude'], calls
+    assert_equal 'todo', Yarukoto.parse(text(id)).first['status']
+    assert_equal 'snoozed', Yarukoto.parse(text(other)).first['status']
+    assert_includes text(id), 'watch: 寝かせ明け: clinic 結果 2026-12-03'
+    args = JSON.parse(File.read(File.join(@root, 'claude-args.json')))
+    allowed = args[args.index('--allowedTools') + 1].split
+    assert_equal %w[ToolSearch mcp__claude_ai_Gmail__search_threads mcp__claude_ai_Gmail__get_thread mcp__claude_ai_Google_Calendar__list_events mcp__claude_ai_Google_Calendar__search_events mcp__claude_ai_Slack__slack_read_thread mcp__claude_ai_Slack__slack_search_public_and_private], allowed
+    prompt = args[args.index('-p') + 1]
+    ['from:@mymc.clinic', '健診の結果が届いたら', 'since', '2026-12-02T10:00:00+09:00', '1796197320.803799', 'C123', @env['YARUKOTO_NOW']].each { |value| assert_includes prompt, value }
+    assert_equal 'haiku', args[args.index('--model') + 1]
+    assert_equal 'ToolSearch', args[args.index('--tools') + 1]
+    %w[--disable-slash-commands --no-session-persistence].each { |flag| assert_includes args, flag }
+    assert_equal 1, Dir.glob(File.join(@state, 'watch-logs', '*-wake.jsonl')).size
+  end
+
+  def test_failed_or_unproven_remote_wakes_leave_item_untouched
+    id = sleeping('mail' => 'results')
+    original = text(id)
+    [[], [{id: id, met: false}], [{id: id, error: 'no access'}], [{id: id, met: true}],
+     [{id: id, met: 'true', reason: 'x'}], [{id: id, met: true, reason: ' '}],
+     [{id: id, met: true, reason: 'x', error: 'failed'}]].each do |rows|
+      remote(rows)
+      run_yk('watch')
+      assert_equal original, text(id)
+    end
+    remote([{id: id, met: true, reason: 'received'}])
+    [{ 'NO_TOOL' => '1' }, { 'CLAUDE_FAIL' => '1' }].each do |env|
+      run_yk('watch', env: env)
+      assert_equal original, text(id)
+    end
+    refute File.exist?(File.join(@root, 'hc'))
+    assert_includes File.read(File.join(@state, 'watch.log')), 'no tool_result'
+    assert_includes File.read(File.join(@state, 'watch.log')), 'claude failed'
+  end
+
+  def test_wake_dry_run_and_outside_area
+    due = sleeping('at' => '2026-12-03')
+    mail = sleeping('mail' => 'results')
+    other = sleeping({ 'at' => '2026-12-03' }, area: 'personal')
+    before = [due, mail, other].map { |id| text(id) }
+    remote([{id: mail, met: true, reason: 'received'}])
+    out, = run_yk('watch', '--dry-run')
+    assert_includes out, "#{due} 寝かせ明け:"
+    assert_includes out, "#{mail} 寝かせ明け: received"
+    refute_includes out, other
+    assert_equal before, [due, mail, other].map { |id| text(id) }
+    assert_equal ['claude'], calls
+    refute File.exist?(File.join(@root, 'hc'))
+    run_yk('watch')
+    assert_equal before.last, text(other)
+  end
+
+  def test_broken_wake_does_not_stop_other_items_or_url_watch
+    bad = sleeping('at' => 'not a date')
+    broken = sleeping('mail' => '')
+    due = sleeping({ 'at' => '2026-12-03' }, urls: [GH])
+    run_yk('watch')
+    assert_equal 'snoozed', Yarukoto.parse(text(bad)).first['status']
+    assert_equal 'snoozed', Yarukoto.parse(text(broken)).first['status']
+    assert_equal 'todo', Yarukoto.parse(text(due)).first['status']
+    assert_equal ['gh'], calls
+    assert_includes File.read(File.join(@state, 'watch.log')), 'invalid wake.at'
+    assert_includes File.read(File.join(@state, 'watch.log')), 'wake values cannot be empty'
+  end
+
+  def test_wake_rereads_status_before_writing_or_notifying
+    id = sleeping('mail' => 'results')
+    fake('claude', <<~'RUBY')
+      root = ENV.fetch('FAKE_ROOT')
+      Dir.glob(File.join(root, 'store', 'yk-*.md')).each do |path|
+        File.write(path, File.read(path).sub('status: snoozed', 'status: doing'))
+      end
+      puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', content: 'data'}]})
+      puts JSON.generate(type: 'result', result: File.read(File.join(root, 'claude.json')))
+    RUBY
+    remote([{id: id, met: true, reason: 'received'}])
+    run_yk('watch')
+    assert_equal 'doing', Yarukoto.parse(text(id)).first['status']
+    refute_includes text(id), '寝かせ明け'
+    refute File.exist?(File.join(@root, 'hc'))
   end
 
   def test_watch_field_commands_and_yaml

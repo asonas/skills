@@ -30,7 +30,7 @@ header>*,form>*,.columns>*,.card>*{min-width:0}
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-const labels={proposed:'提案',todo:'やる',doing:'やってる',waiting:'待ち',done:'完了',dropped:'取り消し'};
+const labels={proposed:'提案',todo:'やる',doing:'やってる',waiting:'待ち',snoozed:'寝かせ中',done:'完了',dropped:'取り消し'};
 const areas={work:'仕事',personal:'個人',unsorted:'未分類'};
 let snapshot={items:[],today:''}, sequence=0;
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
@@ -54,13 +54,14 @@ function card(item){
   for(const value of [item.url,...(Array.isArray(item.watch)?item.watch:[])]){try{const url=new URL(value);if(!['http:','https:'].includes(url.protocol))continue;let label=url.hostname;if(url.hostname==='github.com'){if(/^\/[^/]+\/[^/]+\/issues\//.test(url.pathname))label='Issue';if(/^\/[^/]+\/[^/]+\/pull\//.test(url.pathname))label='PR';}const link=el('a',label);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';links.append(link);}catch{}}
   if(links.childNodes.length)content.append(links);
   const select=el('select',undefined,'status');select.setAttribute('aria-label',`${item.title}の状態`);
-  for(const [value,label] of Object.entries(labels)){const option=el('option',label);option.value=value;select.append(option);}select.value=item.status;
+  if(item.status==='snoozed'&&item.wake){const w=item.wake;content.append(el('p',[w.at,w.mail&&`メール: ${w.mail}`,w.calendar&&`予定: ${w.calendar}`,w.slack&&`Slack: ${w.slack}`,w.note].filter(Boolean).join(' / '),'meta'));}
+  for(const [value,label] of Object.entries(labels)){if(value==='snoozed'&&item.status!=='snoozed')continue;const option=el('option',label);option.value=value;select.append(option);}select.value=item.status;
   select.addEventListener('change',()=>change(`/api/items/${encodeURIComponent(item.id)}/status`,{status:select.value},select));content.append(select);node.append(content);return node;
 }
 function render(){
   const shown=snapshot.items.filter(item=>!['done','dropped'].includes(item.status));
-  const bands=['doing','waiting','todo','proposed'].map(state=>[state,labels[state],shown.filter(item=>item.kind==='task'&&item.state===state)]);
-  bands.push(['habit','習慣',shown.filter(item=>item.kind==='habit')],['read-later','あとで読む',shown.filter(item=>item.kind==='read-later')]);
+  const bands=['doing','waiting','todo','proposed','snoozed'].map(state=>[state,labels[state],shown.filter(item=>(item.kind==='task'||state==='snoozed')&&item.state===state)]);
+  bands.splice(4,0,['habit','習慣',shown.filter(item=>item.kind==='habit')],['read-later','あとで読む',shown.filter(item=>item.kind==='read-later'&&item.status!=='snoozed')]);
   if($('closed').checked)for(const state of ['done','dropped'])bands.push([state,labels[state],snapshot.items.filter(item=>item.status===state)]);
   const all=bands.flatMap(band=>band[2]), columns=all.some(item=>item.area==='unsorted')?Object.keys(areas):['work','personal'];
   const fragment=document.createDocumentFragment();

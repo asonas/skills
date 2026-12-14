@@ -36,7 +36,7 @@ Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の 
 `yarukoto add --watch URL --watch URL <title>` で追加し、`yarukoto set <id> watch=u1,u2` で置き換え、`watch=` で外す。
 `yarukoto watch --add <id> <url>...` は http(s) URL を重複なく追記する。
 `yarukoto watch [--dry-run] [--area A] [--anytime]` は、このマシンが受け持つ area の done・dropped 以外（proposed を含む）を平日9:00〜20:00に見回る。
-初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。項目の状態は変えない。
+URLの見回りは初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。URLの変化では項目の状態は変えない。
 GitHub は gh、Jira・Slack は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
 `--dry-run` は予定の note を表示し、項目・watch.json の更新や親方への通知をしない。`--anytime` は時間制限を外す。
 
@@ -49,7 +49,14 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 ```
 
 状態は `proposed`（受け入れ待ちの提案）、`todo`、`doing`（リードが作業中）、`waiting`（asonas の判断待ち）、
-`done`、`dropped`。習慣は閉じず、`ls` が今日・今週の済みかどうかを `done` / `todo` で示す。
+`snoozed`（寝かせ中）、`done`、`dropped`。習慣は閉じず、`ls` が今日・今週の済みかどうかを `done` / `todo` で示す。
+
+今は手を動かす必要がなく、何かが起きたら動く項目は、`waiting` とは別に寝かせ中にする。習慣・提案・完了・取り消しは寝かせられない。
+`yarukoto snooze <id> --at 2027-03-14 --mail 'from:@mymc.clinic' --note '健診の結果が届いたら'` のように指定する。
+条件は時刻（`--at`、日付はローカルの0時）、Gmail検索式（`--mail`）、予定の検索語（`--calendar`）、SlackスレッドURLか検索語（`--slack`）。
+複数の条件はORで、どれかを満たすと `watch` が `todo` に戻し、やりとりに理由を書いて親方に知らせる。メール・予定・Slackは寝かせた後に現れたものを確かめる。
+`--note` は何を待つかの補足で、単独では寝かせられない。再度 `snooze` すると条件と寝かせた時刻を置き換える。
+手で起こす時は `yarukoto set <id> status=todo`。寝かせ中は一覧の最後に並び、things-syncの対象から外れる（既存のthings_idは残る）。
 
 ## ボード
 

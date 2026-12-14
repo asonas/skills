@@ -6,6 +6,7 @@ require 'fileutils'
 require 'open3'
 require 'yaml'
 require 'date'
+require 'time'
 require 'json'
 require 'rbconfig'
 
@@ -29,6 +30,8 @@ class YarukotoTest < Minitest::Test
       esac
     SH
     FileUtils.chmod(0o755, File.join(bin, 'hc'))
+    File.write(File.join(bin, 'claude'), "#!/bin/sh\nexit 99\n")
+    FileUtils.chmod(0o755, File.join(bin, 'claude'))
     @osa_log = File.join(@root, 'osa.log')
     @things = File.join(@root, 'things')
     FileUtils.mkdir_p(@things)
@@ -68,6 +71,7 @@ class YarukotoTest < Minitest::Test
       'FAKE_OSA_LOG' => @osa_log, 'FAKE_THINGS' => @things,
       'FAKE_OSA_SCRIPT' => File.join(@root, 'create.applescript'),
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
+      'YARUKOTO_CLAUDE' => File.join(bin, 'claude'),
       'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac'
     }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
@@ -99,6 +103,76 @@ class YarukotoTest < Minitest::Test
 
   AGENT = { 'CLAUDECODE' => '1' }.freeze
   ONE_PARENT = { 'FAKE_HC_LS' => '{"terminals":[{"address":"p1"}]}' }.freeze
+
+  def test_snooze_saves_replaces_and_clears_conditions
+    id = add('Wait for results')
+    out, err, code = run_yk('snooze', id, '--at', '2027-03-14', '--mail', 'from:@mymc.clinic', '--note', '健診の結果が届いたら')
+    assert_equal 0, code, err
+    assert_includes out, "#{id}: snoozed (at=2027-03-14 mail=from:@mymc.clinic"
+    data, = item(id)
+    assert_equal 'snoozed', data['status']
+    assert_equal ['at', 'mail', 'note', 'since'], data['wake'].keys.sort
+    assert_equal '2027-03-14', data['wake']['at']
+    assert_equal 'from:@mymc.clinic', data['wake']['mail']
+    assert Time.iso8601(data['wake']['since'])
+    path = File.join(@store, "#{id}.md")
+    File.write(path, File.read(path).sub(data['wake']['since'], '2000-01-01T00:00:00+09:00'))
+    assert_equal 0, run_yk('snooze', id, '--slack', 'results', '--calendar', '健診')[2]
+    refute_equal '2000-01-01T00:00:00+09:00', item(id).first['wake']['since']
+    assert_equal %w[calendar since slack], item(id).first['wake'].keys.sort
+    refute_equal 0, run_yk('set', id, 'status=snoozed')[2]
+    run_yk('set', id, 'status=todo')
+    refute item(id).first.key?('wake')
+    run_yk('snooze', id, '--at', '2027-03-14T12:00:00+09:00')
+    run_yk('done', id)
+    refute item(id).first.key?('wake')
+  end
+
+  def test_snooze_rejects_invalid_conditions_states_and_habits
+    id = add('Waiting')
+    [[], ['--note', 'only note'], ['--mail', ''], ['--note', ' ', '--at', '2027-03-14'],
+     ['--at', 'tomorrow'], ['--at', '2027-02-30'], ['--at', '20270314']].each do |args|
+      refute_equal 0, run_yk('snooze', id, *args)[2], args.inspect
+      assert_equal 'todo', item(id).first['status']
+    end
+    habit = add('--kind', 'habit', 'Habit')
+    proposal = add('Proposal', env: AGENT)
+    [habit, proposal].each { |other| refute_equal 0, run_yk('snooze', other, '--mail', 'x')[2] }
+    %w[done dropped proposed].each do |status|
+      run_yk('set', id, "status=#{status}")
+      refute_equal 0, run_yk('snooze', id, '--mail', 'x')[2]
+    end
+    _, err, code = run_yk('set', habit, 'status=snoozed')
+    refute_equal 0, code
+    assert_includes err, 'yarukoto snooze'
+  end
+
+  def test_snoozed_list_is_last_and_keeps_wake
+    asleep = add('Asleep')
+    awake = add('Awake')
+    run_yk('snooze', asleep, '--mail', 'results')
+    rows = JSON.parse(run_yk('ls', '--json').first)
+    assert_equal [awake, asleep], rows.map { |d| d['id'] }
+    assert_equal 'results', rows.last.dig('wake', 'mail')
+    assert_equal [awake, asleep], run_yk('ls').first.lines.map { |l| l.split("\t").first }
+  end
+
+  def test_snoozed_items_never_call_things_and_resume_after_waking
+    run_yk('parent', '--claim', '--area', 'personal')
+    existing = add('--area', 'personal', '--owner', 'asonas', 'Existing')
+    run_yk('things-sync')
+    tid = item(existing).first['things_id']
+    fresh = add('--area', 'personal', '--owner', 'asonas', 'New')
+    [existing, fresh].each { |id| run_yk('snooze', id, '--mail', 'results') }
+    FileUtils.rm_f(@osa_log)
+    assert_equal 0, run_yk('things-sync')[2]
+    refute File.exist?(@osa_log)
+    assert_equal tid, item(existing).first['things_id']
+    refute item(fresh).first.key?('things_id')
+    run_yk('set', fresh, 'status=todo')
+    assert_equal 0, run_yk('things-sync')[2]
+    assert item(fresh).first['things_id']
+  end
 
   def test_items_from_asonas_start_as_todo_with_details_in_frontmatter
     id = add('--repo', 'acme/widget', '--body', 'More details', 'Fix the typo: README')
@@ -168,6 +242,7 @@ class YarukotoTest < Minitest::Test
     loose = add('Think about the talk')
 
     refute_equal 0, run_yk('set', hobby, 'status=doing', env: work_parent)[2]
+    refute_equal 0, run_yk('snooze', hobby, '--at', '2027-03-14', env: work_parent)[2]
     refute_equal 0, run_yk('note', '--from', 'oyakata', loose, 'x', env: work_parent)[2], 'only the personal parent sorts'
     refute_equal 0, run_yk('done', work, env: home_parent)[2]
     assert_equal 0, run_yk('set', loose, 'area=work', env: home_parent)[2]
