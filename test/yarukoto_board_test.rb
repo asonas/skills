@@ -90,6 +90,12 @@ class YarukotoBoardTest < Minitest::Test
     JSON.parse(response.body)
   end
 
+  def detail(id)
+    response = request("/api/items/#{id}")
+    assert_equal '200', response.code, response.body
+    JSON.parse(response.body)
+  end
+
   def test_reads_all_items_from_disk_and_serves_page
     id = seed('--area', 'work', '--body', "\n  最初の行  \n次の行\n## やりとり\n会話", '作業')
     done = seed('完了')
@@ -100,6 +106,7 @@ class YarukotoBoardTest < Minitest::Test
     row = payload['items'].find { |item| item['id'] == id }
     assert_equal %w[todo work 最初の行], row.values_at('state', 'area', 'summary')
     assert_equal [], row['watch']
+    refute row.key?('body')
     assert_equal 'done', payload['items'].find { |item| item['id'] == done }['state']
     assert_nil payload['items'].find { |item| item['id'] == done }['summary']
     cli('set', id, 'status=waiting')
@@ -108,7 +115,140 @@ class YarukotoBoardTest < Minitest::Test
     html = request('/')
     assert_equal '200', html.code
     assert_includes html.body.force_encoding(Encoding::UTF_8), 'やることを入力'
+    assert_includes html.body, 'name="color-scheme" content="only light"'
     refute_includes html.body, 'innerHTML'
+    script = request('/board.js')
+    assert_equal 'text/javascript', script.content_type
+    refute_includes script.body, 'innerHTML'
+    styles = request('/board.css')
+    assert_equal 'text/css', styles.content_type
+    assert_includes styles.body, 'color-scheme: only light'
+    refute_includes styles.body, 'prefers-color-scheme: dark'
+    assert_equal '404', request('/yarukoto.rb').code
+  end
+
+  def test_edit_updates_the_original_markdown_in_the_registered_vault
+    vault = File.join(@root, 'asonas')
+    FileUtils.mkdir_p(File.join(vault, '.obsidian'))
+    config = File.join(@root, 'obsidian.json')
+    File.write(config, JSON.generate(vaults: { demo: { path: vault } }))
+    @env.merge!('YARUKOTO_DIR' => nil, 'OBSIDIAN_CONFIG' => config, 'OBSIDIAN_VAULT' => vault)
+    id = seed('--body', '変更前の本文', '変更前の題名')
+    cli('note', id, '記録を残す')
+    path = File.join(vault, 'yarukoto', "#{id}.md")
+    original = File.read(path)
+    start
+    post("/api/items/#{id}", { revision: detail(id)['revision'], title: '修正した題名', body: '修正した本文' })
+    saved = File.read(path)
+    assert_includes saved, 'title: 修正した題名'
+    assert_includes saved, "\n修正した本文\n\n## やりとり\n"
+    assert_equal original.split("\n## やりとり\n", 2).last, saved.split("\n## やりとり\n", 2).last
+    assert_equal [path], Dir.glob(File.join(vault, 'yarukoto', '*.md'))
+  end
+
+  def test_edit_replaces_the_request_and_preserves_concurrent_notes_and_metadata
+    id = seed('--repo', 'sample/code', '--owner', 'asonas', '--watch', 'https://example.org/a',
+              '--body', "最初の行\n\n- 詳細\n- 本文中の ## やりとり は見出しではない", '元の題名')
+    cli('set', id, 'things_id=abc', 'lead=leader')
+    cli('note', id, "非公開の記録\n2行目")
+    start
+    original = detail(id)
+    assert_equal "最初の行\n\n- 詳細\n- 本文中の ## やりとり は見出しではない", original['body']
+    refute_includes original.to_s, '非公開の記録'
+    cli('note', id, '編集中の追記')
+    before = cli('show', id).split("\n## やりとり\n", 2).last
+    changes = { revision: original.fetch('revision'), title: '  A=B を調べる  ', body: "詳細を修正\n\n  - 確認",
+                status: 'waiting', area: 'personal', due: '2026-12-31', url: 'https://example.org/?a=b' }
+    saved = post("/api/items/#{id}", changes)
+    assert_equal '詳細を修正', saved['summary']
+    assert_equal "詳細を修正\n\n  - 確認", detail(id)['body']
+    assert_equal ['A=B を調べる', 'personal', 'waiting', '2026-12-31', 'https://example.org/?a=b'],
+                 stored(id).values_at('title', 'area', 'status', 'due', 'url')
+    assert_equal ['sample/code', 'asonas', ['https://example.org/a'], 'abc', 'leader', 'asonas'],
+                 stored(id).values_at('repo', 'owner', 'watch', 'things_id', 'lead', 'from')
+    assert_equal before, cli('show', id).split("\n## やりとり\n", 2).last
+    post("/api/items/#{id}", { revision: detail(id)['revision'], area: 'unsorted', body: '', due: '', url: '' })
+    assert_equal 'unsorted', stored(id)['area']
+    refute stored(id).key?('due')
+    refute stored(id).key?('url')
+    assert_equal '', detail(id)['body']
+    assert_equal before, cli('show', id).split("\n## やりとり\n", 2).last
+  end
+
+  def test_edit_detects_another_writer_even_when_timestamps_match
+    id = seed('--body', '変更前', '作業')
+    start
+    original = detail(id)
+    path = File.join(@store, "#{id}.md")
+    File.write(path, File.read(path).sub('変更前', '他の端末で編集'))
+    response = request("/api/items/#{id}", body: { revision: original['revision'], body: 'こちらの編集', title: '変更' })
+    assert_equal '409', response.code
+    assert_equal %w[作業 他の端末で編集], detail(id).values_at('title', 'body')
+  end
+
+  def test_body_only_edit_preserves_markdown_and_handles_missing_notes_heading
+    start
+    created = post('/api/items', { title: '旧形式', area: 'unsorted' })
+    assert_equal 'unsorted', created['area']
+    id = created['id']
+    path = File.join(@store, "#{id}.md")
+    File.write(path, File.read(path).sub("## やりとり\n", "本文だけ\n"))
+    original = detail(id)
+    assert_equal '本文だけ', original['body']
+    text = "    先頭の字下げ\n\n本文の改行  \n次の行"
+    saved = post("/api/items/#{id}", { revision: original['revision'], body: text })
+    assert_equal text, saved['body']
+    assert_equal text, detail(id)['body']
+    cli('note', id, '追記')
+    assert_equal 1, File.read(path).scan(/^## やりとり$/).size
+    assert_equal text, detail(id)['body']
+  end
+
+  def test_unreadable_or_removed_item_never_overwrites_the_file_or_stops_the_board
+    id = seed('変更前')
+    start
+    changes = { revision: detail(id)['revision'], title: '変更後' }
+    path = File.join(@store, "#{id}.md")
+    File.write(path, "---\nbroken: [\n---\n")
+    assert_equal '400', request("/api/items/#{id}", body: changes).code
+    assert_equal "---\nbroken: [\n---\n", File.read(path)
+    File.unlink(path)
+    assert_equal '400', request("/api/items/#{id}", body: changes).code
+    refute File.exist?(path)
+    assert_equal '200', request.code
+  end
+
+  def test_edit_rejects_invalid_or_protected_changes_without_partial_writes
+    id = seed('--area', 'work', '変更しない')
+    start
+    before = cli('show', id)
+    revision = detail(id).fetch('revision')
+    [{ title: '  ' }, { title: 42 }, { area: 'other' }, { body: [] }, { body: "本文\n## やりとり\n偽の記録" },
+     { due: '2025-02-29' }, { due: '20251010' }, { url: 'javascript:void(0)' }, { status: 'bad' },
+     { cycle: 'weekly' }, { kind: 'habit' }, { from: 'oyakata' }, { id: 'x' }, { lead: 'x' }, { last_done: 'x' }].each do |change|
+      response = request("/api/items/#{id}", body: { revision: revision, title: '変更' }.merge(change))
+      assert_equal '400', response.code, change.inspect
+    end
+    assert_equal '400', request("/api/items/#{id}", body: { title: '変更' }).code
+    assert_equal '400', request('/api/items/bad-id').code
+    assert_equal '400', request("/api/items/#{id}", body: { revision: revision }).code
+    assert_equal '403', request("/api/items/#{id}", body: { revision: revision, title: '変更' },
+                                 headers: { 'Origin' => 'https://example.org' }).code
+    assert_equal before, cli('show', id)
+  end
+
+  def test_edit_habit_and_read_later_without_losing_completion_or_body
+    start
+    habit = post('/api/items', { kind: 'habit', title: '走る', cycle: 'weekly', body: '-' })
+    path = "/api/items/#{habit['id']}"
+    assert_equal '400', request(path, body: { revision: detail(habit['id'])['revision'], status: 'done' }).code
+    post("#{path}/done")
+    saved = post(path, { revision: detail(habit['id'])['revision'], cycle: 'daily' })
+    assert_equal ['daily', Date.today.iso8601, 'todo', 'done'], saved.values_at('cycle', 'last_done', 'status', 'state')
+    assert_equal '-', detail(habit['id'])['body']
+    book = post('/api/items', { kind: 'read-later', title: '本', body: "先頭\n次の行", url: 'https://example.org' })
+    post("/api/items/#{book['id']}", { revision: detail(book['id'])['revision'], url: 'https://example.org/book' })
+    assert_equal ["先頭\n次の行", 'https://example.org/book'], detail(book['id']).values_at('body', 'url')
   end
 
   def board_plist
@@ -185,6 +325,7 @@ class YarukotoBoardTest < Minitest::Test
     assert_equal ['--repo x', 'asonas', 'personal', '2026-12-24', 'doing'], stored(item['id']).values_at('title', 'from', 'area', 'due', 'status')
     assert_equal 'asonas', item['from']
     assert_equal '400', request('/api/items', body: { title: 'x', status: 'done' }).code
+    assert_equal '400', request('/api/items', body: { title: 'x', body: '  ## やりとり' }).code
     assert_equal 1, Dir.glob(File.join(@store, 'yk-*.md')).size
   end
 
@@ -195,6 +336,12 @@ class YarukotoBoardTest < Minitest::Test
     %w[status done].each do |action|
       assert_equal '400', request("/api/items/#{item['id']}/#{action}", body: { status: 'todo' }).code
     end
+    path = "/api/items/#{item['id']}"
+    revision = detail(item['id']).fetch('revision')
+    assert_equal '400', request(path, body: { revision: revision, title: '承認', status: 'doing' }).code
+    assert_equal '提案', stored(item['id'])['title']
+    updated = post(path, { revision: revision, title: '修正した提案' })
+    assert_equal %w[agent proposed 修正した提案], updated.values_at('from', 'status', 'title')
   end
 
   def test_localhost_security
@@ -218,8 +365,23 @@ class YarukotoBoardTest < Minitest::Test
     assert_equal 'from:@mymc.clinic', row.dig('wake', 'mail')
     assert_equal '400', request("/api/items/#{id}/status", body: { status: 'snoozed' }).code
     assert_equal '400', request('/api/items', body: { title: 'x', status: 'snoozed' }).code
+    edited = post("/api/items/#{id}", { revision: detail(id)['revision'], title: 'Updated results' })
+    assert_equal 'snoozed', edited['status']
+    assert_equal row['wake'], stored(id)['wake']
     assert_equal 'todo', post("/api/items/#{id}/status", { status: 'todo' })['status']
     refute stored(id).key?('wake')
+  end
+
+  def test_browser_preconnection_does_not_block_loading_the_editor
+    id = seed('作業')
+    start
+    idle = TCPSocket.new(@uri.host, @uri.port)
+    assert_equal '作業', detail(id)['title']
+    # The first socket is still usable rather than having timed out to unblock the second.
+    idle.write("GET /board.css HTTP/1.1\r\nHost: #{@uri.host}:#{@uri.port}\r\n\r\n")
+    assert_match(/HTTP\/1.1 200/, idle.gets)
+  ensure
+    idle&.close
   end
 
   def test_bounded_http_parser_recovers_from_malformed_requests

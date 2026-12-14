@@ -40,6 +40,7 @@ module Yarukoto
   PARENT_LABEL = 'oyakata.parent=1'
   CONFIG_FILE = 'yarukoto-config.md'
   NOTES_HEADING = '## やりとり'
+  NOTES_LINE = /^#{Regexp.escape(NOTES_HEADING)}[ \t]*\r?$/
   SKILL_DIR = File.expand_path('..', __dir__)
 
   class Error < StandardError; end
@@ -285,7 +286,12 @@ module Yarukoto
     warn('yarukoto: warning: invalid hc ls response; not notified')
   end
 
-  def add(argv)
+  def compose_body(details, notes = "#{NOTES_HEADING}\n")
+    text = details.strip.empty? ? '' : "#{details}\n\n"
+    "\n#{text}#{notes}"
+  end
+
+  def add(argv, body: nil)
     opts = { kind: 'task' }
     parser = OptionParser.new do |o|
       o.on('--kind KIND') { |v| opts[:kind] = v }
@@ -311,7 +317,7 @@ module Yarukoto
     raise Error, "unknown area: #{opts[:area]} (#{AREAS.join(', ')})" if opts[:area] && !AREAS.include?(opts[:area])
 
     from = source(opts[:from])
-    body = opts[:body] == '-' ? $stdin.read : opts[:body].to_s
+    body ||= opts[:body] == '-' ? $stdin.read : opts[:body].to_s
     terminal = ENV['HC_TERMINAL_ID'].to_s
     data = {
       'kind' => opts[:kind], 'area' => opts[:area] || classify(opts[:repo]), 'title' => rest.first.strip,
@@ -325,8 +331,7 @@ module Yarukoto
     locked do
       id = create_file
       data['id'] = id
-      text = body.strip.empty? ? '' : "#{body.strip}\n\n"
-      write(id, data, "\n#{text}#{NOTES_HEADING}\n")
+      write(id, data, compose_body(body.strip))
     rescue StandardError
       FileUtils.rm_f(path_for(id)) if id
       raise
@@ -378,7 +383,7 @@ module Yarukoto
 
   def set(argv)
     id, *pairs = argv
-    raise Error, 'set needs an id and key=value pairs' if pairs.empty?
+    raise Error, 'set needs an id and key=value pairs' if pairs.empty? && !block_given?
 
     changes = pairs.to_h do |pair|
       key, value = pair.split('=', 2)
@@ -389,7 +394,7 @@ module Yarukoto
       raise Error, "unknown cycle: #{value}" if key == 'cycle' && !value.empty? && !CYCLES.include?(value)
       raise Error, "unknown owner: #{value}" if key == 'owner' && !value.empty? && !OWNERS.include?(value)
       raise Error, 'title cannot be empty' if key == 'title' && value.strip.empty?
-      raise Error, "unknown area: #{value} (#{AREAS.join(', ')})" if key == 'area' && !AREAS.include?(value)
+      raise Error, "unknown area: #{value}" if key == 'area' && value != UNSORTED && !AREAS.include?(value)
 
       [key, key == 'watch' ? value.split(',').map { |url| watch_url(url) }.uniq : value]
     end
@@ -399,10 +404,13 @@ module Yarukoto
       if changes['status'] && changes['status'] != 'proposed' && data['status'] == 'proposed' && agent_env? && !in_parent_terminal?
         raise Error, 'agents cannot accept proposals; asonas or oyakata does'
       end
+      # Editors check the current revision and replace only the request under this same lock.
+      body = yield(data, body) if block_given?
       data.merge!(changes)
       data['updated'] = now
       write(id, data, body)
       puts "#{id}: #{changes.map { |k, v| "#{k}=#{v}" }.join(' ')}"
+      [data, body]
     end
   end
 

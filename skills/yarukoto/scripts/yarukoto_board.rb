@@ -1,10 +1,21 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'stringio'
 require 'timeout'
 
 module Yarukoto
   module Board
+    ASSETS = {
+      '/' => ['board.html', 'text/html'],
+      '/board.css' => ['board.css', 'text/css'],
+      '/board.js' => ['board.js', 'text/javascript']
+    }.freeze
+    EDITABLE = %w[title area status due url cycle body].freeze
+    REQUEST_TIMEOUT = 5
+    MAX_PENDING = 16
+    class Conflict < Yarukoto::Error; end
+
     module_function
 
     def item(data, body)
@@ -12,8 +23,17 @@ module Yarukoto
       keys.to_h { |key| [key, data[key]] }.merge(
         'area' => Yarukoto.area_of(data), 'state' => Yarukoto.effective_status(data),
         'watch' => Array(data['watch']),
-        'summary' => body.split(Yarukoto::NOTES_HEADING, 2).first.to_s.lines.map(&:strip).find { |line| !line.empty? }
+        'summary' => body.split(Yarukoto::NOTES_LINE, 2).first.to_s.lines.map(&:strip).find { |line| !line.empty? }
       )
+    end
+
+    # The list stays small. Only the editor needs the full request, never the conversation.
+    def detail(data, body)
+      request = body.partition(Yarukoto::NOTES_LINE).first.sub(/\A\n/, '').sub(/\n\n?\z/, '')
+      row = item(data, body).merge('body' => request)
+      # Sync and several local writers can change a file within the same second.
+      row['revision'] = Digest::SHA256.hexdigest(JSON.generate(row.values_at('kind', *EDITABLE)))
+      row
     end
 
     def items
@@ -33,18 +53,63 @@ module Yarukoto
       $stdout = previous
     end
 
-    def add(data)
-      %w[title kind area status due url cycle].each do |key|
-        raise Yarukoto::Error, "#{key} must be a string" if data.key?(key) && !data[key].is_a?(String)
+    def fields(data, allowed)
+      values = data.to_h do |key, value|
+        raise Yarukoto::Error, "unknown field: #{key}" unless allowed.include?(key)
+        raise Yarukoto::Error, "#{key} must be a string" unless value.is_a?(String)
+
+        [key, key == 'body' ? value : value.strip]
       end
+      raise Yarukoto::Error, '題名を入力してください。' if values['title'] == ''
+      if values['body']&.strip&.match?(Yarukoto::NOTES_LINE)
+        raise Yarukoto::Error, '「## やりとり」は記録用の見出しのため、本文には使えません。'
+      end
+      due = values['due']
+      raise Date::Error if !due.to_s.empty? && Date.iso8601(due).iso8601 != due
+
+      Yarukoto.watch_url(values['url']) unless values['url'].to_s.empty?
+      values
+    rescue Date::Error
+      raise Yarukoto::Error, '期日を確認してください。'
+    end
+
+    def edit(id, data)
+      revision = data['revision']
+      changes = fields(data.except('revision'), EDITABLE)
+      raise Yarukoto::Error, 'revision and changes required' unless revision.is_a?(String) && !changes.empty?
+
+      request = changes.delete('body')
+      pairs = changes.map { |key, value| "#{key}=#{value}" }
+      result = Yarukoto.set([id, *pairs]) do |current, body|
+        if detail(current, body)['revision'] != revision
+          raise Conflict, '編集中にほかの変更がありました。最新の内容を確認してください。'
+        end
+        if changes.key?('cycle') && (current['kind'] != 'habit' || changes['cycle'].empty?)
+          raise Yarukoto::Error, '習慣の繰り返しを確認してください。'
+        end
+        if current['kind'] == 'habit' && changes['status'] == 'done'
+          raise Yarukoto::Error, '習慣の完了は一覧から記録してください。'
+        end
+        next body unless request
+
+        _, heading, notes = body.partition(Yarukoto::NOTES_LINE)
+        heading.empty? ? Yarukoto.compose_body(request) : Yarukoto.compose_body(request, heading + notes)
+      end
+      detail(*result)
+    end
+
+    def add(data)
+      data = fields(data, EDITABLE + ['kind'])
       status = data.fetch('status', 'todo')
       raise Yarukoto::Error, 'invalid initial status' unless %w[todo doing waiting proposed].include?(status)
 
       args = ['--from', 'asonas']
       %w[kind area due url cycle].each do |key|
+        next if key == 'area' && data[key] == Yarukoto::UNSORTED
+
         args.concat(["--#{key}", data[key]]) if data[key] && !data[key].empty?
       end
-      id = Yarukoto.add(args + ['--', data.fetch('title', '')])
+      id = Yarukoto.add(args + ['--', data.fetch('title', '')], body: data['body'])
       created, = Yarukoto.load(id)
       # Agents keep the proposal produced by add, regardless of the requested status.
       if created['from'] != 'agent' && created['status'] != status
@@ -54,14 +119,22 @@ module Yarukoto
     end
 
     def route(method, path, data)
-      return [200, 'text/html; charset=utf-8', File.read(File.join(__dir__, 'board.html'))] if method == 'GET' && path == '/'
+      if method == 'GET' && ASSETS.key?(path)
+        file, type = ASSETS.fetch(path)
+        return [200, "#{type}; charset=utf-8", File.read(File.join(__dir__, file))]
+      end
       return [200, 'application/json', { today: Yarukoto.today.iso8601, items: items }] if method == 'GET' && path == '/api/items'
+
+      member = %r{\A/api/items/([^/]+)\z}.match(path)
+      return [200, 'application/json', detail(*Yarukoto.load(member[1]))] if method == 'GET' && member
 
       if method == 'POST'
         result = quiet do
           Yarukoto.source('asonas')
           if path == '/api/items'
             add(data)
+          elsif member
+            edit(member[1], data)
           elsif (match = %r{\A/api/items/([^/]+)/(status|done)\z}.match(path))
             id, action = match.captures
             current, = Yarukoto.load(id)
@@ -127,7 +200,7 @@ module Yarukoto
     def respond(client, response)
       code, type, body = response
       body = JSON.generate(body) unless body.is_a?(String)
-      reason = { 200 => 'OK', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found', 415 => 'Unsupported Media Type' }.fetch(code)
+      reason = { 200 => 'OK', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found', 409 => 'Conflict', 415 => 'Unsupported Media Type' }.fetch(code)
       client.write("HTTP/1.1 #{code} #{reason}\r\nContent-Type: #{type}\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n#{body}")
     end
 
@@ -152,6 +225,24 @@ module Yarukoto
       XML
     end
 
+    def serve(client, port, remaining)
+      response = begin
+        handler = Timeout.timeout(remaining) { request(client, port) }
+        handler.respond_to?(:call) ? handler.call : handler
+      rescue Conflict => e
+        [409, 'application/json', { error: e.message }]
+      rescue Psych::Exception, SystemCallError
+        [400, 'application/json', { error: '項目の読み書きに失敗しました。ファイルを確認してください。' }]
+      rescue Yarukoto::Error, OptionParser::ParseError, Date::Error, JSON::ParserError, Timeout::Error, EncodingError => e
+        [400, 'application/json', { error: e.message }]
+      end
+      respond(client, response)
+    rescue SystemCallError, IOError
+      # A disconnected browser must not stop the accept loop.
+    ensure
+      client.close
+    end
+
     def run(argv)
       port = 4848
       print_plist = false
@@ -174,27 +265,32 @@ module Yarukoto
       previous = %w[INT TERM].to_h { |signal| [signal, Signal.trap(signal) { stopping = true }] }
       puts "yarukoto board: http://127.0.0.1:#{port}/"
       $stdout.flush
-      loop do
-        break if stopping
-        next unless IO.select([server], nil, nil, 0.2)
+      # Browsers may preconnect without sending a request. Wait for a first byte
+      # on any socket, but keep all writes and the CLI's stdout handling serial.
+      pending = {}
+      until stopping
+        ready = IO.select([server, *pending.keys], nil, nil, 0.2)&.first || []
+        pending.delete_if do |client, deadline|
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          if remaining <= 0
+            client.close
+          elsif ready.include?(client)
+            serve(client, port, remaining)
+          else
+            next false
+          end
+          true
+        end
+        next unless ready.include?(server)
 
         client = server.accept_nonblock(exception: false)
         next if client == :wait_readable
-        begin
-          response = begin
-            handler = Timeout.timeout(5) { request(client, port) }
-            handler.respond_to?(:call) ? handler.call : handler
-          rescue Yarukoto::Error, OptionParser::ParseError, Date::Error, JSON::ParserError, Timeout::Error, EncodingError => e
-            [400, 'application/json', { error: e.message }]
-          end
-          respond(client, response)
-        rescue SystemCallError, IOError
-          # A disconnected browser must not stop the accept loop.
-        ensure
-          client.close
-        end
+
+        pending.shift.first.close if pending.size >= MAX_PENDING
+        pending[client] = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REQUEST_TIMEOUT
       end
     ensure
+      pending&.each_key(&:close)
       server&.close unless server&.closed?
       previous&.each { |signal, handler| Signal.trap(signal, handler) }
     end

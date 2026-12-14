@@ -1,77 +1,105 @@
 <!doctype html>
 <html lang="ja">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>やること</title>
-<style>
-:root{font-family:system-ui,sans-serif;color:#292e2c;background:#f2f4f1;font-size:15px}*{box-sizing:border-box}body{max-width:1400px;margin:auto;padding:32px}header{display:flex;align-items:center;justify-content:space-between;gap:16px}h1{font-size:24px}button,input,select{font:inherit}button,select,input{border:1px solid #d5dbd6;border-radius:10px;background:#fff;padding:10px;min-width:0}button{cursor:pointer}button:hover{background:#e8efea}button:disabled{opacity:.5;cursor:wait}:focus-visible{outline:3px solid #397f67;outline-offset:3px}form{display:flex;gap:8px;align-items:end;flex-wrap:wrap;background:#fff;padding:16px;border-radius:18px;margin:12px 0}label{font-size:12px;display:flex;flex-direction:column;gap:5px}label.title{flex:1;min-width:200px}#title{width:100%}#add{background:#284f40;color:white;border-color:#284f40}#error{color:#a12621;min-height:1.5em;margin:8px}header label{flex-direction:row;align-items:center;font-size:13px}.band{background:#e6ece7;border:1px solid #dae1db;border-radius:22px;padding:22px;margin:18px 0}.band[data-band=doing]{background:#e1eee8}.band[data-band=waiting]{background:#edeae0}h2{font-size:18px;margin:0 0 18px;display:flex;align-items:center;gap:10px}.badge{font-size:12px;background:#fff9;border-radius:20px;padding:3px 9px}.columns{display:grid;grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:18px}h3{font-size:13px;font-weight:500;color:#59645d;margin:0 0 10px}.card{background:#fffefb;border:1px solid #dfe4de;border-radius:16px;padding:16px;margin-bottom:10px;display:flex;gap:12px;box-shadow:0 2px 3px #243a2910;overflow-wrap:anywhere}.action{border-radius:50%;width:32px;height:32px;flex-shrink:0;padding:0;background:#e2ebdf;color:#284f40}.content{min-width:0;flex:1}.card strong{line-height:1.6}.summary{color:#6a736c;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:5px 0}.meta,.links{font-size:12px;margin:8px 0}.overdue{color:#aa3027}.links{display:flex;gap:10px;flex-wrap:wrap}a{color:#365f4d}.status{font-size:12px;padding:4px 7px}.empty{font-size:13px;color:#68746b;margin:8px 0}.habit{color:#59645d;font-size:12px;margin-top:4px}@media(max-width:700px){body{padding:16px}header{align-items:start;flex-direction:column;gap:0}.columns{grid-template-columns:1fr}.band{padding:16px}form label:not(.title){flex:1}form select,form input{width:100%}}
-[hidden]{display:none!important}
-header>*,form>*,.columns>*,.card>*{min-width:0}
-.content>strong{display:block}
-.status{display:block;max-width:100%;margin-top:8px}
-.overdue::before{content:"";display:inline-block;width:12px;height:12px;margin-right:4px;vertical-align:-1px;background:currentColor;clip-path:polygon(50% 0,100% 100%,0 100%)}
-@media(max-width:700px){
-  body{width:100%}
-  form{display:grid;grid-template-columns:minmax(0,1fr)}
-  form label,form label.title{min-width:0;width:100%}
-  form input,form select,form button{min-width:0;max-width:100%;width:100%}
-  .columns{grid-template-columns:minmax(0,1fr)}
-}
-</style>
-<header><h1>やること</h1><label><input id="closed" type="checkbox">完了・取り消しも表示</label></header>
-<form id="form">
-  <label class="title">やること<input id="title" placeholder="やることを入力" required></label>
-  <label>区分<select id="area"><option value="work">仕事</option><option value="personal">個人</option><option value="">未分類</option></select></label>
-  <label>種類<select id="kind"><option value="task">タスク</option><option value="habit">習慣</option><option value="read-later">あとで読む</option></select></label>
-  <label id="initial-label">状態<select id="initial"><option value="todo">やる</option><option value="doing">やってる</option><option value="waiting">待ち</option><option value="proposed">提案</option></select></label>
-  <label>期日<input id="due" type="date"></label><button id="add" type="submit">+ 追加</button>
-</form>
-<p id="error" role="alert"></p><main id="board" aria-label="やること一覧"></main>
-<script>
-'use strict';
-const $=id=>document.getElementById(id);
-const labels={proposed:'提案',todo:'やる',doing:'やってる',waiting:'待ち',snoozed:'寝かせ中',done:'完了',dropped:'取り消し'};
-const areas={work:'仕事',personal:'個人',unsorted:'未分類'};
-let snapshot={items:[],today:''}, sequence=0;
-function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
-async function api(path,body){const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error||'読み込みに失敗しました');return data;}
-async function reload(){const ticket=++sequence;try{const data=await api('/api/items');if(ticket===sequence){snapshot=data;render();}}catch(error){$('error').textContent=error.message;}}
-async function change(path,body,control){control.disabled=true;$('error').textContent='';try{await api(path,body);await reload();return true;}catch(error){$('error').textContent=error.message;await reload();return false;}finally{control.disabled=false;}}
-function card(item){
-  const node=el('article',undefined,'card');node.title=item.id;
-  const habit=item.kind==='habit', complete=habit&&item.state==='done';
-  const play=item.kind==='task'&&['todo','waiting','proposed'].includes(item.status);
-  const action=el('button',play?'▶':'✓','action');action.type='button';action.setAttribute('aria-label',play?'開始する':habit?'今期の完了を記録':'完了にする');action.setAttribute('aria-pressed',String(!!complete));
-  action.addEventListener('click',()=>change(`/api/items/${encodeURIComponent(item.id)}/${play?'status':'done'}`,play?{status:'doing'}:{},action));node.append(action);
-  const content=el('div',undefined,'content');content.append(el('strong',item.title));
-  if(item.summary)content.append(el('p',item.summary,'summary'));
-  if(habit)content.append(el('p',`${item.cycle==='weekly'?'毎週':'毎日'} · ${complete?'完了':'未完了'}`,'habit'));
-  if(item.due&&/^\d{4}-\d{2}-\d{2}$/.test(item.due)){
-    const days=Math.round((Date.parse(snapshot.today+'T00:00:00Z')-Date.parse(item.due+'T00:00:00Z'))/86400000);
-    const parts=item.due.split('-').map(Number);content.append(el('p',`${parts[1]}/${parts[2]}${days>0?`（${days}日過ぎ）`:''}`,days>0?'meta overdue':'meta'));
-  }
-  const links=el('div',undefined,'links');
-  for(const value of [item.url,...(Array.isArray(item.watch)?item.watch:[])]){try{const url=new URL(value);if(!['http:','https:'].includes(url.protocol))continue;let label=url.hostname;if(url.hostname==='github.com'){if(/^\/[^/]+\/[^/]+\/issues\//.test(url.pathname))label='Issue';if(/^\/[^/]+\/[^/]+\/pull\//.test(url.pathname))label='PR';}const link=el('a',label);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';links.append(link);}catch{}}
-  if(links.childNodes.length)content.append(links);
-  const select=el('select',undefined,'status');select.setAttribute('aria-label',`${item.title}の状態`);
-  if(item.status==='snoozed'&&item.wake){const w=item.wake;content.append(el('p',[w.at,w.mail&&`メール: ${w.mail}`,w.calendar&&`予定: ${w.calendar}`,w.slack&&`Slack: ${w.slack}`,w.note].filter(Boolean).join(' / '),'meta'));}
-  for(const [value,label] of Object.entries(labels)){if(value==='snoozed'&&item.status!=='snoozed')continue;const option=el('option',label);option.value=value;select.append(option);}select.value=item.status;
-  select.addEventListener('change',()=>change(`/api/items/${encodeURIComponent(item.id)}/status`,{status:select.value},select));content.append(select);node.append(content);return node;
-}
-function render(){
-  const shown=snapshot.items.filter(item=>!['done','dropped'].includes(item.status));
-  const bands=['doing','waiting','todo','proposed','snoozed'].map(state=>[state,labels[state],shown.filter(item=>(item.kind==='task'||state==='snoozed')&&item.state===state)]);
-  bands.splice(4,0,['habit','習慣',shown.filter(item=>item.kind==='habit')],['read-later','あとで読む',shown.filter(item=>item.kind==='read-later'&&item.status!=='snoozed')]);
-  if($('closed').checked)for(const state of ['done','dropped'])bands.push([state,labels[state],snapshot.items.filter(item=>item.status===state)]);
-  const all=bands.flatMap(band=>band[2]), columns=all.some(item=>item.area==='unsorted')?Object.keys(areas):['work','personal'];
-  const fragment=document.createDocumentFragment();
-  for(const [key,label,items] of bands){const band=el('section',undefined,'band');band.dataset.band=key;const heading=el('h2',label);heading.append(el('span',String(items.length),'badge'));band.append(heading);if(!items.length){band.append(el('p','まだありません','empty'));}else{const grid=el('div',undefined,'columns');grid.style.setProperty('--columns',columns.length);for(const area of columns){const column=el('div');column.append(el('h3',areas[area]));for(const item of items.filter(item=>item.area===area))column.append(card(item));grid.append(column);}band.append(grid);}fragment.append(band);}
-  $('board').replaceChildren(fragment);
-}
-try{$('closed').checked=localStorage.getItem('yarukoto-closed')==='true';}catch{}
-$('closed').addEventListener('change',()=>{try{localStorage.setItem('yarukoto-closed',String($('closed').checked));}catch{}render();});
-$('kind').addEventListener('change',()=>{$('initial-label').hidden=$('kind').value!=='task';});
-$('form').addEventListener('submit',async event=>{event.preventDefault();const data={title:$('title').value,kind:$('kind').value,area:$('area').value,due:$('due').value,status:$('kind').value==='task'?$('initial').value:'todo'};if(await change('/api/items',data,$('add'))){$('title').value='';$('title').focus();}});
-window.addEventListener('focus',reload);setInterval(reload,30000);reload();
-</script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="only light">
+  <meta name="theme-color" content="#ffffff">
+  <title>やること</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234654ce'/%3E%3Cpath d='M9 9v10m7-10v14m7-14v6' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="board.css">
+  <script src="board.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <path id="add" d="M12 5v14M5 12h14"/>
+      <path id="close" d="m6 6 12 12M18 6 6 18"/>
+      <path id="down" d="m6 9 6 6 6-6"/>
+      <path id="search" d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/>
+      <path id="all" d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>
+      <path id="work" d="M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm4 0V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M2 12q10 4 20 0M12 13v2"/>
+      <path id="personal" d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21a8 6 0 0 1 16 0"/>
+      <path id="unsorted" d="M3 13 7 4h10l4 9v7H3zm0 0h5l2 3h4l2-3h5"/>
+      <g id="doing"><circle cx="12" cy="12" r="9"/><path d="M12 6a6 6 0 0 1 0 12Z" fill="currentColor" stroke="none"/></g>
+      <g id="waiting"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></g>
+      <circle id="todo" cx="12" cy="12" r="9" stroke-dasharray="3.6 3.47"/>
+      <path id="proposed" d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9Zm1 4h4"/>
+      <path id="habit" d="m15 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h13m-10 8-4 4 4 4m12-9v2a3 3 0 0 1-3 3H5"/>
+      <path id="snoozed" d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>
+      <path id="read-later" d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4z"/>
+      <g id="done"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></g>
+      <g id="dropped"><circle cx="12" cy="12" r="9"/><path d="M6 18 18 6"/></g>
+      <path id="edit" d="m15 5 4 4M4 16 17 3a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1z"/>
+      <path id="calendar" d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm3-3v6m8-6v6M3 11h18"/>
+      <path id="link" d="m10 7 2-2a5 5 0 1 1 7 7l-2 2m-3 3-2 2a5 5 0 1 1-7-7l2-2m2 5 6-6"/>
+      <path id="play" d="M6 5a1 1 0 0 1 1.5-1l12 7a1.2 1.2 0 0 1 0 2l-12 7A1 1 0 0 1 6 19Z"/>
+      <path id="check" d="m4 12 5 5L20 6"/>
+    </defs>
+  </svg>
+
+  <header>
+    <div class="wrap top">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="currentColor"/>
+          <path d="M9 9v10m7-10v14m7-14v6" stroke="var(--on-accent)" stroke-width="4" stroke-linecap="round"/>
+        </svg>
+        <h1>やること</h1>
+        <time id="today"></time>
+      </div>
+      <label class="search">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#search"/></svg>
+        <input id="query" type="search" aria-label="やることを検索" placeholder="検索" autocomplete="off">
+        <kbd>/</kbd>
+      </label>
+      <button class="primary" id="new-item">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#add"/></svg>追加
+      </button>
+    </div>
+    <div class="wrap toolbar">
+      <div id="filters" role="group" aria-label="区分で絞り込み"></div>
+      <label class="toggle"><input type="checkbox" id="closed" role="switch">完了・取り消しも表示</label>
+    </div>
+  </header>
+
+  <main class="wrap" aria-label="やること一覧">
+    <p id="error" role="alert"></p>
+    <div id="board"><p class="empty" role="status">読み込み中…</p></div>
+  </main>
+  <div id="notice" role="status"></div>
+
+  <dialog id="editor" aria-labelledby="heading">
+    <form id="form">
+      <div class="dialog-top">
+        <h2 id="heading">やることを追加</h2>
+        <button id="dismiss" type="button" class="icon-button" aria-label="閉じる">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#close"/></svg>
+        </button>
+      </div>
+      <fieldset id="fields">
+        <label class="wide">題名<input id="title" required autofocus placeholder="やることを入力"></label>
+        <label class="wide">本文<textarea id="body" rows="4"></textarea></label>
+        <label>区分<select id="area">
+          <option value="work">仕事</option><option value="personal">個人</option><option value="unsorted">未分類</option>
+        </select></label>
+        <label>種類<select id="kind">
+          <option value="task">タスク</option><option value="habit">習慣</option><option value="read-later">あとで読む</option>
+        </select></label>
+        <label id="status-field">状態<select id="status"></select></label>
+        <label id="cycle-field" hidden>繰り返し<select id="cycle">
+          <option value="daily">毎日</option><option value="weekly">毎週</option>
+        </select></label>
+        <label>期日<input id="due" type="date"></label>
+        <label class="wide">URL<input id="url" type="text" inputmode="url" placeholder="https://" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      </fieldset>
+      <p id="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="refresh" type="button" hidden>最新版を読み込む</button>
+        <button id="cancel" type="button">キャンセル</button>
+        <button class="primary" id="save" type="submit">追加</button>
+      </div>
+    </form>
+  </dialog>
+</body>
 </html>
