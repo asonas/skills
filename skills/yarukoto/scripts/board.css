@@ -142,6 +142,7 @@ h2 .icon { color: var(--color); width: 20px; height: 20px; stroke-width: 2.3; }
 .title { width: 100%; display: block; text-align: left; padding: 0; margin-top: 11px; border: 0; border-radius: 3px; min-height: 0; font-size: 15px; line-height: 1.65; font-weight: 650; }
 .summary { color: var(--muted); font-size: 13px; line-height: 1.65; margin-top: 5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .card-bottom { margin-top: 15px; gap: 8px; flex-wrap: wrap; }
+.status-error { color: var(--red); font-size: 13px; margin-top: 8px; }
 .meta { color: var(--muted); font-size: 12px; gap: 7px 12px; flex: auto; flex-wrap: wrap; min-width: 0; }
 .meta > * { gap: 4px; min-height: 25px; }
 .meta a { text-decoration: none; color: var(--muted); }

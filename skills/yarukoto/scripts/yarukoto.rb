@@ -291,7 +291,7 @@ module Yarukoto
     "\n#{text}#{notes}"
   end
 
-  def add(argv, body: nil)
+  def add(argv, body: nil, out: $stdout)
     opts = { kind: 'task' }
     parser = OptionParser.new do |o|
       o.on('--kind KIND') { |v| opts[:kind] = v }
@@ -336,7 +336,7 @@ module Yarukoto
       FileUtils.rm_f(path_for(id)) if id
       raise
     end
-    puts "id: #{id}", "area: #{data['area']}", "status: #{data['status']}", "path: #{path_for(id)}"
+    out&.puts "id: #{id}", "area: #{data['area']}", "status: #{data['status']}", "path: #{path_for(id)}"
     nudge('new', id, data)
     id
   rescue Date::Error
@@ -381,7 +381,7 @@ module Yarukoto
     print File.read(path_for(argv.first)) if load(argv.first)
   end
 
-  def set(argv)
+  def set(argv, out: $stdout)
     id, *pairs = argv
     raise Error, 'set needs an id and key=value pairs' if pairs.empty? && !block_given?
 
@@ -409,7 +409,7 @@ module Yarukoto
       data.merge!(changes)
       data['updated'] = now
       write(id, data, body)
-      puts "#{id}: #{changes.map { |k, v| "#{k}=#{v}" }.join(' ')}"
+      out&.puts "#{id}: #{changes.map { |k, v| "#{k}=#{v}" }.join(' ')}"
       [data, body]
     end
   end
@@ -451,7 +451,7 @@ module Yarukoto
     end
   end
 
-  def done(argv)
+  def done(argv, out: $stdout)
     raise Error, 'done needs one id' unless argv.size == 1
 
     id = argv.first
@@ -465,7 +465,7 @@ module Yarukoto
       end
       data['updated'] = now
       write(id, data, body)
-      puts "#{id}: done"
+      out&.puts "#{id}: done"
     end
   end
 

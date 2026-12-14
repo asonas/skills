@@ -13,7 +13,10 @@ let snapshot = { items: [], today: '' };
 let area = 'all';
 let sequence = 0;
 let timer;
-let pendingActions = 0;
+const pendingStatuses = new Map();
+const statusErrors = new Map();
+let writeQueue = Promise.resolve();
+let pendingOpens = 0;
 let updatePending = false;
 let restoreY;
 
@@ -54,7 +57,17 @@ function notify(message) {
 
 const itemPath = item => '/api/items/' + encodeURIComponent(item.id);
 
-async function api(path, body) {
+// Writes already serialize on disk. Queue them here too, so a burst of clicks
+// cannot take every browser connection away from the next editor request.
+function api(path, body) {
+  if (!body) return fetchJSON(path);
+  const send = () => fetchJSON(path, body);
+  // Report each failure to its own caller and keep later writes moving.
+  writeQueue = writeQueue.then(send, send);
+  return writeQueue;
+}
+
+async function fetchJSON(path, body) {
   const payload = JSON.stringify(body);
   if (body && new Blob([payload]).size > 65536) throw new Error('送信する内容が大きすぎます。本文を短くしてください。');
   const response = await fetch(path, body ? {
@@ -71,8 +84,8 @@ async function api(path, body) {
 
 // Only carry the list view across an automatic reload, never an editor draft.
 function applyUpdate() {
-  if (!updatePending || editor.open || pendingActions || document.activeElement?.matches('#query, select')) return;
-  if ($('error').textContent) return;
+  if (!updatePending || editor.open || pendingOpens || pendingStatuses.size) return;
+  if ($('error').textContent || document.activeElement?.matches('#query, select')) return;
   const query = $('query').value;
   try {
     sessionStorage.setItem(viewKey, JSON.stringify({ area, query, closed: $('closed').checked, y: window.scrollY }));
@@ -115,22 +128,29 @@ function statusOptions(select, value, states) {
   select.value = value;
 }
 
-async function changeStatus(item, next, controls) {
+// A filter or a different request can replace these controls during the POST.
+function disableStatus(id, controls) {
   const inputs = controls.querySelectorAll('button, select');
   inputs.forEach(node => { node.disabled = true; });
-  pendingActions++;
+  pendingStatuses.set(id, inputs);
+}
+
+async function changeStatus(item, next, controls) {
+  if (pendingStatuses.has(item.id)) return;
+  if (statusErrors.delete(item.id)) controls.closest('.card')?.querySelector('.status-error')?.remove();
+  disableStatus(item.id, controls);
   try {
     const done = next === 'done';
     await api(itemPath(item) + (done ? '/done' : '/status'), done ? {} : { status: next });
     notify(done ? '完了を記録しました' : '「' + labels[next] + '」に移動しました');
     await reload();
   } catch (error) {
-    controls.querySelector('select').value = item.status;
-    $('error').textContent = error.message;
+    statusErrors.set(item.id, { status: item.status, message: error.message });
+    render();
     notify('状態を変更できませんでした');
   } finally {
-    inputs.forEach(node => { node.disabled = false; });
-    pendingActions--;
+    pendingStatuses.get(item.id).forEach(node => { node.disabled = false; });
+    pendingStatuses.delete(item.id);
     applyUpdate();
   }
 }
@@ -161,6 +181,7 @@ function actions(item) {
   select.addEventListener('change', () => changeStatus(item, select.value, group));
   picker.append(icon('down'), select);
   group.append(picker);
+  if (pendingStatuses.has(item.id)) disableStatus(item.id, group);
   return group;
 }
 
@@ -227,6 +248,9 @@ function card(item) {
   if (meta.childElementCount) footer.append(meta);
   footer.append(actions(item));
   node.append(footer);
+  const error = statusErrors.get(item.id);
+  if (error && error.status === item.status) node.append(el('p', error.message, 'status-error'));
+  else statusErrors.delete(item.id);
   return node;
 }
 
@@ -439,14 +463,14 @@ function openAdd(key) {
 
 async function openEdit(item) {
   const ticket = ++opening;
-  pendingActions++;
+  pendingOpens++;
   try {
     const data = await api(itemPath(item));
     if (ticket === opening) showEditor(data);
   } catch (error) {
     if (ticket === opening) $(editor.open ? 'form-error' : 'error').textContent = error.message;
   } finally {
-    pendingActions--;
+    pendingOpens--;
   }
 }
 
@@ -551,6 +575,11 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     $('query').focus();
   }
+});
+window.addEventListener('beforeunload', event => {
+  if (!pendingStatuses.size && !saving) return;
+  event.preventDefault();
+  event.returnValue = true;
 });
 window.addEventListener('focus', reload);
 setInterval(reload, 30000);

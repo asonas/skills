@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-require 'digest'
-require 'stringio'
+require 'digest/sha2'
 require 'timeout'
 
 module Yarukoto
@@ -14,6 +13,8 @@ module Yarukoto
     EDITABLE = %w[title area status due url cycle body].freeze
     REQUEST_TIMEOUT = 5
     MAX_PENDING = 16
+    MAX_WORKERS = 8
+    WRITE_LOCK = Mutex.new
     class Conflict < Yarukoto::Error; end
 
     module_function
@@ -45,14 +46,6 @@ module Yarukoto
       end
     end
 
-    def quiet
-      previous = $stdout
-      $stdout = StringIO.new
-      yield
-    ensure
-      $stdout = previous
-    end
-
     def fields(data, allowed)
       values = data.to_h do |key, value|
         raise Yarukoto::Error, "unknown field: #{key}" unless allowed.include?(key)
@@ -80,7 +73,7 @@ module Yarukoto
 
       request = changes.delete('body')
       pairs = changes.map { |key, value| "#{key}=#{value}" }
-      result = Yarukoto.set([id, *pairs]) do |current, body|
+      result = Yarukoto.set([id, *pairs], out: nil) do |current, body|
         if detail(current, body)['revision'] != revision
           raise Conflict, '編集中にほかの変更がありました。最新の内容を確認してください。'
         end
@@ -109,11 +102,11 @@ module Yarukoto
 
         args.concat(["--#{key}", data[key]]) if data[key] && !data[key].empty?
       end
-      id = Yarukoto.add(args + ['--', data.fetch('title', '')], body: data['body'])
+      id = Yarukoto.add(args + ['--', data.fetch('title', '')], body: data['body'], out: nil)
       created, = Yarukoto.load(id)
       # Agents keep the proposal produced by add, regardless of the requested status.
       if created['from'] != 'agent' && created['status'] != status
-        Yarukoto.set([id, "status=#{status}"])
+        Yarukoto.set([id, "status=#{status}"], out: nil)
       end
       item(*Yarukoto.load(id))
     end
@@ -148,7 +141,8 @@ module Yarukoto
       return [200, 'application/json', detail(*Yarukoto.load(member[1]))] if method == 'GET' && member
 
       if method == 'POST'
-        result = quiet do
+        # Keep multi-step writes together. Readers see atomically replaced Markdown files.
+        result = WRITE_LOCK.synchronize do
           Yarukoto.source('asonas')
           if path == '/api/items'
             add(data)
@@ -162,11 +156,11 @@ module Yarukoto
               if current['status'] == 'proposed' && Yarukoto.agent_env? && !Yarukoto.in_parent_terminal?
                 raise Yarukoto::Error, 'agents cannot accept proposals; asonas or oyakata does'
               end
-              Yarukoto.done([id])
+              Yarukoto.done([id], out: nil)
             else
               raise Yarukoto::Error, 'status must be a string' unless data['status'].is_a?(String)
 
-              Yarukoto.set([id, "status=#{data['status']}"])
+              Yarukoto.set([id, "status=#{data['status']}"], out: nil)
             end
             item(*Yarukoto.load(id))
           end
@@ -255,8 +249,8 @@ module Yarukoto
       rescue Yarukoto::Error, OptionParser::ParseError, Date::Error, JSON::ParserError, Timeout::Error, EncodingError => e
         [400, 'application/json', { error: e.message }]
       end
-      respond(client, response)
-    rescue SystemCallError, IOError
+      Timeout.timeout(REQUEST_TIMEOUT) { respond(client, response) }
+    rescue SystemCallError, IOError, Timeout::Error
       # A disconnected browser must not stop the accept loop.
     ensure
       client.close
@@ -284,17 +278,22 @@ module Yarukoto
       previous = %w[INT TERM].to_h { |signal| [signal, Signal.trap(signal) { stopping = true }] }
       puts "yarukoto board: http://127.0.0.1:#{port}/"
       $stdout.flush
-      # Browsers may preconnect without sending a request. Wait for a first byte
-      # on any socket, but keep all writes and the CLI's stdout handling serial.
+      # Browser preconnections don't need a worker until their first byte arrives.
       pending = {}
+      workers = []
       until stopping
+        workers.keep_if(&:alive?)
+        if workers.size >= MAX_WORKERS
+          workers.first.join(0.05)
+          next
+        end
         ready = IO.select([server, *pending.keys], nil, nil, 0.2)&.first || []
         pending.delete_if do |client, deadline|
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           if remaining <= 0
             client.close
-          elsif ready.include?(client)
-            serve(client, port, remaining)
+          elsif ready.include?(client) && workers.size < MAX_WORKERS
+            workers << Thread.new(client, remaining) { |socket, timeout| serve(socket, port, timeout) }
           else
             next false
           end
@@ -311,6 +310,7 @@ module Yarukoto
     ensure
       pending&.each_key(&:close)
       server&.close unless server&.closed?
+      workers&.each(&:join)
       previous&.each { |signal, handler| Signal.trap(signal, handler) }
     end
   end

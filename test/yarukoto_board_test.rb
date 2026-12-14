@@ -216,6 +216,20 @@ class YarukotoBoardTest < Minitest::Test
     assert_equal %w[作業 他の端末で編集], detail(id).values_at('title', 'body')
   end
 
+  def test_simultaneous_edits_from_one_revision_only_save_one_version
+    id = seed('作業')
+    start
+    revision = detail(id).fetch('revision')
+    edits = %w[先 後].map do |text|
+      Thread.new { request("/api/items/#{id}", body: { revision: revision, title: text, body: "本文#{text}" }) }
+    end
+    responses = Timeout.timeout(5) { edits.map(&:value) }
+    assert_equal %w[200 409], responses.map(&:code).sort
+    saved = JSON.parse(responses.find { |response| response.code == '200' }.body)
+    assert_equal "本文#{saved['title']}", saved['body']
+    assert_equal saved, detail(id)
+  end
+
   def test_body_only_edit_preserves_markdown_and_handles_missing_notes_heading
     start
     created = post('/api/items', { title: '旧形式', area: 'unsorted' })
@@ -400,6 +414,41 @@ class YarukotoBoardTest < Minitest::Test
     assert_equal row['wake'], stored(id)['wake']
     assert_equal 'todo', post("/api/items/#{id}/status", { status: 'todo' })['status']
     refute stored(id).key?('wake')
+  end
+
+  def test_can_open_another_item_while_done_waits_for_the_write_lock
+    first = seed('完了する項目')
+    other = seed('--body', '別の本文', '開く項目')
+    start
+    writer = TCPSocket.new(@uri.host, @uri.port)
+    File.open(File.join(@env.fetch('YARUKOTO_STATE'), 'lock'), 'r+') do |lock|
+      lock.flock(File::LOCK_EX)
+      writer.write("POST /api/items/#{first}/done HTTP/1.1\r\nHost: #{@uri.host}:#{@uri.port}\r\n" \
+                   "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+      # The second response must arrive before we allow the first write to finish.
+      item = Timeout.timeout(2) { detail(other) }
+      assert_equal ['開く項目', '別の本文'], item.values_at('title', 'body')
+      assert_nil IO.select([writer], nil, nil, 0)
+    end
+    assert_match(/HTTP\/1.1 200/, Timeout.timeout(2) { writer.gets })
+    assert_equal 'done', stored(first)['status']
+  ensure
+    writer&.close
+  end
+
+  def test_partial_request_body_does_not_block_reading_the_list
+    id = seed('作業')
+    start
+    client = TCPSocket.new(@uri.host, @uri.port)
+    client.write("POST /api/items/#{id}/done HTTP/1.1\r\nHost: #{@uri.host}:#{@uri.port}\r\n" \
+                 "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{")
+    list = Timeout.timeout(2) { JSON.parse(request.body).fetch('items') }
+    assert_equal ['todo'], list.map { |item| item['status'] }
+    client.write('}')
+    assert_match(/HTTP\/1.1 200/, Timeout.timeout(2) { client.gets })
+    assert_equal 'done', stored(id)['status']
+  ensure
+    client&.close
   end
 
   def test_browser_preconnection_does_not_block_loading_the_editor
