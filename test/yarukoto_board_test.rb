@@ -53,10 +53,10 @@ class YarukotoBoardTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def start(env = {}, unsetenv_others: false)
+  def start(env = {}, unsetenv_others: false, script: SCRIPT)
     @stderr = File.open(File.join(@root, 'server.log'), 'w+')
     child_env = unsetenv_others ? env.merge('YARUKOTO_CLAUDE' => @env.fetch('YARUKOTO_CLAUDE')) : @env.merge(env)
-    @stdin, @stdout, @process = Open3.popen2(child_env, RbConfig.ruby, SCRIPT, 'board', '--port', '0', err: @stderr, unsetenv_others: unsetenv_others)
+    @stdin, @stdout, @process = Open3.popen2(child_env, RbConfig.ruby, script, 'board', '--port', '0', err: @stderr, unsetenv_others: unsetenv_others)
     line = Timeout.timeout(8) { @stdout.gets }
     assert_match(%r{\Ayarukoto board: http://127\.0\.0\.1:\d+/\n\z}, line, File.read(@stderr.path))
     @uri = URI(line.split.last)
@@ -125,6 +125,36 @@ class YarukotoBoardTest < Minitest::Test
     assert_includes styles.body, 'color-scheme: only light'
     refute_includes styles.body, 'prefers-color-scheme: dark'
     assert_equal '404', request('/yarukoto.rb').code
+  end
+
+  def test_page_and_list_follow_asset_content_without_restarting
+    dir = File.join(@root, 'scripts')
+    FileUtils.cp_r(File.dirname(SCRIPT), dir)
+    start(script: File.join(dir, 'yarukoto.rb'))
+    revision = -> { JSON.parse(request.body).fetch('asset_revision') }
+    original = revision.call
+    assert_match(/\A[0-9a-f]{64}\z/, original)
+    assert_includes request('/').body, %(data-assets="#{original}")
+    seed('新しい項目')
+    FileUtils.touch(File.join(dir, 'board.js'))
+    assert_equal original, revision.call
+
+    %w[board.html board.css board.js].each do |name|
+      path = File.join(dir, name)
+      source = File.binread(path)
+      File.binwrite(path, source + "\n")
+      changed = revision.call
+      refute_equal original, changed
+      assert_includes request('/').body, %(data-assets="#{changed}")
+      File.binwrite(path, source)
+      assert_equal original, revision.call
+    end
+
+    # During a checkout, a file can briefly disappear. Keep serving items.
+    File.unlink(File.join(dir, 'board.css'))
+    list = JSON.parse(request.body)
+    assert_nil list.fetch('asset_revision')
+    assert_equal ['新しい項目'], list.fetch('items').map { |item| item['title'] }
   end
 
   def test_edit_updates_the_original_markdown_in_the_registered_vault

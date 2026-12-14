@@ -7,10 +7,15 @@ const areas = { all: 'すべて', work: '仕事', personal: '個人', unsorted: 
 const tasks = ['doing', 'waiting', 'todo', 'proposed'];
 const closed = ['done', 'dropped'];
 const editor = $('editor');
+const loadedAssets = document.documentElement.dataset.assets;
+const viewKey = 'yarukoto-reload';
 let snapshot = { items: [], today: '' };
 let area = 'all';
 let sequence = 0;
 let timer;
+let pendingActions = 0;
+let updatePending = false;
+let restoreY;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -64,18 +69,40 @@ async function api(path, body) {
   return data;
 }
 
+// Only carry the list view across an automatic reload, never an editor draft.
+function applyUpdate() {
+  if (!updatePending || editor.open || pendingActions || document.activeElement?.matches('#query, select')) return;
+  if ($('error').textContent) return;
+  const query = $('query').value;
+  try {
+    sessionStorage.setItem(viewKey, JSON.stringify({ area, query, closed: $('closed').checked, y: window.scrollY }));
+  } catch {
+    if (query) return;
+  }
+  updatePending = false;
+  ++sequence;
+  location.reload();
+  return true;
+}
+
 async function reload() {
   const ticket = ++sequence;
   try {
-    const data = await api('/api/items');
+    const { asset_revision, ...data } = await api('/api/items');
     if (ticket !== sequence) return;
     $('error').textContent = '';
+    updatePending = loadedAssets != null && asset_revision && asset_revision !== loadedAssets;
+    if (applyUpdate()) return;
     if (JSON.stringify(data) === JSON.stringify(snapshot)) return;
     snapshot = data;
     $('today').dateTime = data.today;
     $('today').textContent = new Date(data.today + 'T00:00:00').toLocaleDateString('ja-JP',
       { month: 'long', day: 'numeric', weekday: 'short' });
     render();
+    if (restoreY != null) {
+      window.scrollTo(0, restoreY);
+      restoreY = null;
+    }
   } catch (error) {
     if (ticket === sequence) $('error').textContent = error.message;
   }
@@ -91,6 +118,7 @@ function statusOptions(select, value, states) {
 async function changeStatus(item, next, controls) {
   const inputs = controls.querySelectorAll('button, select');
   inputs.forEach(node => { node.disabled = true; });
+  pendingActions++;
   try {
     const done = next === 'done';
     await api(itemPath(item) + (done ? '/done' : '/status'), done ? {} : { status: next });
@@ -102,6 +130,8 @@ async function changeStatus(item, next, controls) {
     notify('状態を変更できませんでした');
   } finally {
     inputs.forEach(node => { node.disabled = false; });
+    pendingActions--;
+    applyUpdate();
   }
 }
 
@@ -409,11 +439,14 @@ function openAdd(key) {
 
 async function openEdit(item) {
   const ticket = ++opening;
+  pendingActions++;
   try {
     const data = await api(itemPath(item));
     if (ticket === opening) showEditor(data);
   } catch (error) {
     if (ticket === opening) $(editor.open ? 'form-error' : 'error').textContent = error.message;
+  } finally {
+    pendingActions--;
   }
 }
 
@@ -478,6 +511,7 @@ $('body-toggle').addEventListener('click', () => {
 $('body').addEventListener('input', () => { $('body-toggle').hidden = !$('body').value.trim(); });
 $('dismiss').addEventListener('click', closeEditor);
 $('cancel').addEventListener('click', closeEditor);
+editor.addEventListener('close', applyUpdate);
 editor.addEventListener('cancel', event => {
   if (saving) event.preventDefault();
   else ++opening;
@@ -494,6 +528,16 @@ for (const [key, label] of Object.entries(areas)) {
   $('filters').append(filter);
 }
 try { $('closed').checked = localStorage.getItem('yarukoto-closed') === 'true'; } catch {}
+try {
+  const view = JSON.parse(sessionStorage.getItem(viewKey));
+  sessionStorage.removeItem(viewKey);
+  if (view && Object.hasOwn(areas, view.area)) {
+    area = view.area;
+    $('query').value = view.query;
+    $('closed').checked = view.closed;
+    restoreY = view.y;
+  }
+} catch {}
 $('closed').addEventListener('change', () => {
   try { localStorage.setItem('yarukoto-closed', String($('closed').checked)); } catch {}
   render();

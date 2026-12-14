@@ -118,12 +118,31 @@ module Yarukoto
       item(*Yarukoto.load(id))
     end
 
+    # Hash the HTML we actually serve, even if a checkout replaces it mid-request.
+    def asset_revision(html = nil)
+      revision = Digest::SHA256.new
+      ASSETS.each do |path, (file, _)|
+        contents = path == '/' && html ? html : File.binread(File.join(__dir__, file))
+        return if contents.empty?
+
+        revision << Digest::SHA256.digest(contents)
+      end
+      revision.hexdigest
+    rescue SystemCallError
+      # A checkout can briefly remove an asset. Try again on the next poll.
+      nil
+    end
+
     def route(method, path, data)
       if method == 'GET' && ASSETS.key?(path)
         file, type = ASSETS.fetch(path)
-        return [200, "#{type}; charset=utf-8", File.read(File.join(__dir__, file))]
+        source = File.read(File.join(__dir__, file))
+        source.sub!('{{asset_revision}}', asset_revision(source).to_s) if path == '/'
+        return [200, "#{type}; charset=utf-8", source]
       end
-      return [200, 'application/json', { today: Yarukoto.today.iso8601, items: items }] if method == 'GET' && path == '/api/items'
+      if method == 'GET' && path == '/api/items'
+        return [200, 'application/json', { today: Yarukoto.today.iso8601, items: items, asset_revision: asset_revision }]
+      end
 
       member = %r{\A/api/items/([^/]+)\z}.match(path)
       return [200, 'application/json', detail(*Yarukoto.load(member[1]))] if method == 'GET' && member

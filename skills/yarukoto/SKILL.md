@@ -66,6 +66,7 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 題名か鉛筆を押すと、題名・本文・区分・期日・URL、タスクと「あとで読む」の状態、習慣の繰り返しを編集できる。
 「保存」を押すと、Vault の `yarukoto/<id>.md` を更新する。`## やりとり` 以降の記録は残る。編集中に別の端末などで内容が変わっていた場合は上書きを止める。
 一覧は変更後・ウィンドウへの復帰時・30秒ごとにファイルから読み直す。終了は Ctrl-C。
+このとき HTML・CSS・JS の内容が変わっていれば、開いたタブも自動で再読み込みする。編集中は保存やキャンセルで画面を閉じるまで待ち、検索語・区分・完了表示・スクロール位置を引き継ぐ。
 エージェント内から起動した場合も、追加は `agent` の提案となり、提案の受け入れ制限が適用される。
 
 launchd に登録するとログイン時に起動して稼働を維持するが、ポートが使用中の場合は終了コード0で終了し、kickstart するまで停止したままになる。
@@ -76,6 +77,22 @@ mkdir -p ~/Library/Logs/yarukoto-board && yarukoto board --plist > ~/Library/Lau
 launchctl kickstart gui/$(id -u)/as.asonas.yarukoto-board
 launchctl bootout gui/$(id -u)/as.asonas.yarukoto-board
 ```
+
+手元のチェックアウトで Ruby の変更時だけサーバーを再起動する場合は、次の設定を `~/.config/mise/config.local.toml` に追加する。
+上の LaunchAgent と併用しない。切り替えるときは旧サービスを bootout し、旧 plist を `~/Library/LaunchAgents` の外へ退避する。
+Ruby と watchexec が mise から使えることを確認し、`working_directory` を手元のパスに合わせる。
+
+```toml
+[bootstrap.services.yarukoto-board]
+scope = "user"
+command = "~/.local/bin/mise exec -- watchexec --restart --exit-on-error --debounce 2s --no-discover-ignore --project-origin . --watch . --exts rb --fs-events create,remove,rename,modify --shell=none -- ./yarukoto board"
+working_directory = "~/ghq/github.com/asonas/skills/skills/yarukoto/scripts"
+requires_tools = true
+environment = { LANG = "ja_JP.UTF-8", RUBYOPT = "-EUTF-8" }
+```
+
+`mise bootstrap services apply --dry-run` で対象を確認してから `mise bootstrap services apply` を実行する。
+`mise bootstrap services status` で稼働を確認できる。Git の pull は自動実行しない。
 
 ## エージェントとして使う時
 
