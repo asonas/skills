@@ -10,6 +10,7 @@ require 'yaml'
 require 'date'
 require 'timeout'
 require 'rbconfig'
+require 'socket'
 
 class YarukotoBoardTest < Minitest::Test
   SCRIPT = File.expand_path('../skills/yarukoto/scripts/yarukoto.rb', __dir__)
@@ -49,9 +50,10 @@ class YarukotoBoardTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def start(env = {})
+  def start(env = {}, unsetenv_others: false)
     @stderr = File.open(File.join(@root, 'server.log'), 'w+')
-    @stdin, @stdout, @process = Open3.popen2(@env.merge(env), RbConfig.ruby, SCRIPT, 'board', '--port', '0', err: @stderr)
+    child_env = unsetenv_others ? env : @env.merge(env)
+    @stdin, @stdout, @process = Open3.popen2(child_env, RbConfig.ruby, SCRIPT, 'board', '--port', '0', err: @stderr, unsetenv_others: unsetenv_others)
     line = Timeout.timeout(8) { @stdout.gets }
     assert_match(%r{\Ayarukoto board: http://127\.0\.0\.1:\d+/\n\z}, line, File.read(@stderr.path))
     @uri = URI(line.split.last)
@@ -106,6 +108,55 @@ class YarukotoBoardTest < Minitest::Test
     refute_includes html.body, 'innerHTML'
   end
 
+  def board_plist
+    xml = Timeout.timeout(5) { cli('board', '--plist') }
+    out, err, status = Open3.capture3('plutil', '-lint', '-', stdin_data: xml)
+    assert status.success?, out + err
+    out, err, status = Open3.capture3('plutil', '-convert', 'json', '-o', '-', '-', stdin_data: xml)
+    assert status.success?, err
+    JSON.parse(out)
+  end
+
+  def test_launchd_plist
+    plist = board_plist
+    assert_equal 'as.asonas.yarukoto-board', plist['Label']
+    assert_equal [File.join(Dir.home, '.local/bin/yarukoto'), 'board'], plist['ProgramArguments']
+    assert_equal true, plist['RunAtLoad']
+    assert_equal({ 'SuccessfulExit' => false }, plist['KeepAlive'])
+    refute plist.key?('StartCalendarInterval')
+    %w[StandardOutPath StandardErrorPath].each do |key|
+      assert_equal File.join(Dir.home, 'Library/Logs/yarukoto-board/launchd.log'), plist[key]
+    end
+    assert_equal Dir.home, plist['WorkingDirectory']
+    env = plist.fetch('EnvironmentVariables')
+    assert_equal %w[LANG PATH RUBYOPT], env.keys.sort
+    refute env.key?('CLAUDECODE')
+    refute env.keys.any? { |key| key.start_with?('CODEX_') }
+  end
+
+  def test_launchd_environment_adds_as_asonas
+    env = board_plist.fetch('EnvironmentVariables')
+    # The plist PATH reaches the real hc, which would notify the real oyakata; the fake hc comes first.
+    env = env.merge('PATH' => "#{File.join(@root, 'bin')}:#{env.fetch('PATH')}", 'VAULT_HOST' => 'test-mac',
+                    'HOME' => Dir.home, 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'))
+    start(env, unsetenv_others: true)
+    item = post('/api/items', { title: 'ログイン後の作業' })
+    assert_equal %w[asonas todo], stored(item['id']).values_at('from', 'status')
+  end
+
+  def test_busy_port_exits_successfully
+    server = TCPServer.new('127.0.0.1', 0)
+    port = server.addr[1]
+    out, err, status = Timeout.timeout(5) do
+      Open3.capture3(@env, RbConfig.ruby, SCRIPT, 'board', '--port', port.to_s)
+    end
+    assert_equal 0, status.exitstatus, err
+    assert_empty out
+    assert_includes err, "yarukoto board: port #{port} is already in use; not starting"
+  ensure
+    server&.close
+  end
+
   def test_status_done_and_bad_input_survival
     id = seed('作業')
     habit = seed('--kind', 'habit', '--cycle', 'weekly', '習慣')
@@ -135,7 +186,7 @@ class YarukotoBoardTest < Minitest::Test
   end
 
   def test_agent_add_stays_a_proposal_and_cannot_be_accepted
-    start('CLAUDECODE' => '1')
+    start({ 'CLAUDECODE' => '1' })
     item = post('/api/items', { title: '提案', status: 'doing' })
     assert_equal %w[agent proposed], stored(item['id']).values_at('from', 'status')
     %w[status done].each do |action|

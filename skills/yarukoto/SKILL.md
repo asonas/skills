@@ -58,6 +58,15 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 一覧は変更後・ウィンドウへの復帰時・30秒ごとにファイルから読み直す。終了は Ctrl-C。
 エージェント内から起動した場合も、追加は `agent` の提案となり、提案の受け入れ制限が適用される。
 
+launchd に登録するとログイン時に起動して稼働を維持するが、ポートが使用中の場合は終了コード0で終了し、kickstart するまで停止したままになる。
+launchd から起動した場合はエージェントの環境変数がないため、追加項目の `from` は `asonas` になる。
+
+```sh
+mkdir -p ~/Library/Logs/yarukoto-board && yarukoto board --plist > ~/Library/LaunchAgents/as.asonas.yarukoto-board.plist && plutil -lint ~/Library/LaunchAgents/as.asonas.yarukoto-board.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/as.asonas.yarukoto-board.plist
+launchctl kickstart gui/$(id -u)/as.asonas.yarukoto-board
+launchctl bootout gui/$(id -u)/as.asonas.yarukoto-board
+```
+
 ## エージェントとして使う時
 
 - エージェントが追加した項目は、スクリプトが送り主を `agent`、状態を `proposed` にする。

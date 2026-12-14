@@ -131,12 +131,44 @@ module Yarukoto
       client.write("HTTP/1.1 #{code} #{reason}\r\nContent-Type: #{type}\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n#{body}")
     end
 
+    def plist
+      escape = ->(s) { s.gsub('&', '&amp;').gsub('<', '&lt;').gsub('>', '&gt;') }
+      home = escape.call(Dir.home)
+      <<~XML
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>Label</key><string>as.asonas.yarukoto-board</string>
+        <key>ProgramArguments</key><array><string>#{home}/.local/bin/yarukoto</string><string>board</string></array>
+        <key>RunAtLoad</key><true/>
+        <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+        <key>EnvironmentVariables</key><dict>
+        <key>PATH</key><string>#{home}/.local/share/mise/shims:#{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>LANG</key><string>ja_JP.UTF-8</string><key>RUBYOPT</key><string>-EUTF-8</string></dict>
+        <key>WorkingDirectory</key><string>#{home}</string>
+        <key>StandardOutPath</key><string>#{home}/Library/Logs/yarukoto-board/launchd.log</string>
+        <key>StandardErrorPath</key><string>#{home}/Library/Logs/yarukoto-board/launchd.log</string>
+        </dict></plist>
+      XML
+    end
+
     def run(argv)
       port = 4848
-      rest = OptionParser.new { |o| o.on('--port N', Integer) { |value| port = value } }.parse(argv)
+      print_plist = false
+      rest = OptionParser.new do |o|
+        o.on('--port N', Integer) { |value| port = value }
+        o.on('--plist') { print_plist = true }
+      end.parse(argv)
+      return puts(plist) if print_plist
+
       raise Yarukoto::Error, 'board takes only --port 0..65535' unless rest.empty? && (0..65_535).cover?(port)
 
-      server = TCPServer.new('127.0.0.1', port)
+      begin
+        server = TCPServer.new('127.0.0.1', port)
+      rescue Errno::EADDRINUSE
+        warn "yarukoto board: port #{port} is already in use; not starting"
+        return
+      end
       port = server.addr[1]
       stopping = false
       previous = %w[INT TERM].to_h { |signal| [signal, Signal.trap(signal) { stopping = true }] }
