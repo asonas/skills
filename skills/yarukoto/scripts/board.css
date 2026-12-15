@@ -124,6 +124,13 @@ h2 .icon { color: var(--color); width: 20px; height: 20px; stroke-width: 2.3; }
   overflow-wrap: anywhere;
 }
 .card + .card { margin-top: 13px; }
+.card[draggable=true] { cursor: grab; }
+.card.dragging { opacity: .45; }
+.band { border-radius: 16px; transition: background-color .15s, box-shadow .15s; }
+.band.drop-target {
+  background: color-mix(in srgb, var(--color) 8%, transparent);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--color) 8%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--color) 40%, transparent);
+}
 .card-top { gap: 9px; color: var(--muted); font-size: 12px; margin-right: -6px; }
 .card-top .icon-button { margin: -5px 0 -5px auto; }
 .tag {
@@ -286,4 +293,5 @@ textarea { resize: vertical; line-height: 1.6; }
   .toggle input { appearance: auto; }
   .toggle input::before { display: none; }
   .picker, #filters [aria-pressed=true] { outline: 1px solid ButtonText; }
+  .band.drop-target { outline: 2px solid Highlight; }
 }

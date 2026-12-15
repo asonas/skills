@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const labels = { doing: 'やってる', waiting: '待ち', todo: 'やる', proposed: '提案',
   habit: '習慣', 'read-later': 'あとで読む', snoozed: '寝かせ中', done: '完了', dropped: '取り消し' };
 const areas = { all: 'すべて', work: '仕事', personal: '個人', unsorted: '未分類' };
-const tasks = ['doing', 'waiting', 'todo', 'proposed'];
+// Left to right in the order a task moves: proposed, accepted, started, then waiting on someone.
+const tasks = ['proposed', 'todo', 'doing', 'waiting'];
 const closed = ['done', 'dropped'];
 const editor = $('editor');
 const loadedAssets = document.documentElement.dataset.assets;
@@ -19,6 +20,8 @@ let writeQueue = Promise.resolve();
 let pendingOpens = 0;
 let updatePending = false;
 let restoreY;
+// The card being dragged. A re-render would remove it and the browser would never send dragend.
+let dragging = null;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -84,7 +87,7 @@ async function fetchJSON(path, body) {
 
 // Only carry the list view across an automatic reload, never an editor draft.
 function applyUpdate() {
-  if (!updatePending || editor.open || pendingOpens || pendingStatuses.size) return;
+  if (!updatePending || editor.open || pendingOpens || pendingStatuses.size || dragging) return;
   if ($('error').textContent || document.activeElement?.matches('#query, select')) return;
   const query = $('query').value;
   try {
@@ -106,7 +109,7 @@ async function reload() {
     $('error').textContent = '';
     updatePending = loadedAssets != null && asset_revision && asset_revision !== loadedAssets;
     if (applyUpdate()) return;
-    if (JSON.stringify(data) === JSON.stringify(snapshot)) return;
+    if (dragging || JSON.stringify(data) === JSON.stringify(snapshot)) return;
     snapshot = data;
     $('today').dateTime = data.today;
     $('today').textContent = new Date(data.today + 'T00:00:00').toLocaleDateString('ja-JP',
@@ -238,6 +241,23 @@ function card(item) {
     node.append(el('p', conditions.filter(Boolean).join(' / '), 'wake'));
   }
 
+  // Only tasks move between bands. Habits and reading items are grouped by kind, not status.
+  if (item.kind === 'task' && !pendingStatuses.has(item.id)) {
+    node.draggable = true;
+    node.addEventListener('dragstart', event => {
+      dragging = { item, controls: node.querySelector('.actions') };
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', item.title);
+      node.classList.add('dragging');
+    });
+    node.addEventListener('dragend', () => {
+      node.classList.remove('dragging');
+      document.querySelectorAll('.drop-target').forEach(band => band.classList.remove('drop-target'));
+      dragging = null;
+      applyUpdate();
+    });
+  }
+
   const footer = el('div', null, 'card-bottom');
   const meta = el('div', null, 'meta');
   if (/^\d{4}-\d{2}-\d{2}$/.test(item.due)) meta.append(dateLabel(item.due));
@@ -273,6 +293,26 @@ function band(key, items) {
     section.append(el('p', 'まだありません', 'empty'));
   }
   for (const item of items) section.append(card(item));
+  if (tasks.includes(key) || closed.includes(key)) {
+    const accepts = () => dragging && dragging.item.status !== key;
+    section.addEventListener('dragover', event => {
+      if (!accepts()) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      section.classList.add('drop-target');
+    });
+    section.addEventListener('dragleave', event => {
+      if (!section.contains(event.relatedTarget)) section.classList.remove('drop-target');
+    });
+    section.addEventListener('drop', event => {
+      if (!accepts()) return;
+      event.preventDefault();
+      section.classList.remove('drop-target');
+      const { item, controls } = dragging;
+      dragging = null;
+      changeStatus(item, key, controls);
+    });
+  }
   return section;
 }
 
