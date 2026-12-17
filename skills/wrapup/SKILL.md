@@ -184,6 +184,12 @@ envchain typesafe mise exec -- ruby <obsidian-vault-skill-dir>/scripts/review-lo
 
 1ノート1リクエストで、自動再試行しない。APIが利用できない場合はpreviewを保存先点検の入力資料として使い、移動を実行せずStep 5へ進む。判定結果は移動候補として扱い、confidenceだけで移動を確定しない。
 
+### Step 4c: 自己点検
+
+実際のスキル一覧に `jiko-tenken` がある環境では、`Skill(jiko-tenken, "daily YYYY-MM-DD")` で対象日の自己点検の下書きを作る。無い環境では飛ばす。Step 4のログ候補も材料として渡す。jiko-tenkenは下書きとyarukotoへの変更候補を返し、この時点では何も書き込まない。
+
+Step 5でログ候補の後に `## 自己点検` として下書きと変更候補を示し、ログ候補と同じ応答で確認を受ける。修正があれば再提示する。承認後、日報への追記とは別に、承認された下書きと変更候補だけを `jiko-tenken` の定めに従って反映する。
+
 ### Step 5: Present Summary for Review
 
 Show the user what will be added:
