@@ -79,4 +79,55 @@ class MeetNotesSyncTest < Minitest::Test
     assert_equal ['DOC1'], MeetNotes.known_doc_ids([note, 'no front matter'])
     assert_equal true, MeetNotes.front_matter(MeetNotes.mark_reviewed(note))['yarukoto_reviewed']
   end
+
+  def tool_use(id, name, input = {})
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: id, name: "mcp__claude_ai_Gmail__#{name}", input: input }] } }.to_json
+  end
+
+  def tool_result(id, text, error: false)
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: error, content: [{ type: 'text', text: text }] }] } }.to_json
+  end
+
+  def mail(id, labels)
+    { id: id, messages: [{ id: id, labelIds: labels }] }
+  end
+
+  def fetch_stream
+    search = { threads: [mail('T1', %w[UNREAD INBOX]), mail('T2', %w[INBOX]), mail('T3', %w[CATEGORY_UPDATES]),
+                         mail('T4', %w[INBOX]), { id: 'T5' }] }
+    [
+      tool_use('s', 'search_threads', query: 'from:gemini-notes@google.com newer_than:4d'),
+      tool_result('s', search.to_json),
+      tool_use('g1', 'get_thread', threadId: 'T1'),
+      tool_result('g1', '{"htmlBody":"<a href=\"https://docs.google.com/document/d/DOC1/edit\">会議メモを開く</a>"}'),
+      tool_use('g2', 'get_thread', threadId: 'T2'),
+      tool_result('g2', '<a href="https://docs.google.com/document/d/DOC2/edit">'),
+      tool_use('g3', 'get_thread', threadId: 'T3'),
+      tool_result('g3', '<a href="https://docs.google.com/document/d/DOC3/edit">'),
+      tool_use('g4', 'get_thread', threadId: 'T4'),
+      tool_result('g4', '本文にリンクが無い')
+    ]
+  end
+
+  def test_mail_threads_pairs_inbox_state_with_document_links
+    threads = MeetNotes.mail_threads(fetch_stream)
+    assert_equal({ inbox: true, doc_ids: ['DOC1'] }, threads['T1'])
+    assert_equal({ inbox: false, doc_ids: ['DOC3'] }, threads['T3'])
+    refute threads.key?('T5'), 'a thread without messages has an unknown inbox state'
+  end
+
+  # T2 の文書は保存できていない、T3 は受信トレイに無い、T4 はリンクが無い。どれもアーカイブしない。
+  def test_only_inbox_threads_with_every_document_saved_are_archivable
+    threads = MeetNotes.mail_threads(fetch_stream)
+    assert_equal ['T1'], MeetNotes.archivable(threads, %w[DOC1 DOC3])
+    assert_equal [], MeetNotes.archivable(threads, [])
+  end
+
+  def test_unlabeled_counts_only_calls_that_succeeded
+    lines = [
+      tool_use('u1', 'unlabel_thread', threadId: 'T1', labelIds: ['INBOX']), tool_result('u1', '{}'),
+      tool_use('u2', 'unlabel_thread', threadId: 'T2', labelIds: ['INBOX']), tool_result('u2', 'not found', error: true)
+    ]
+    assert_equal ['T1'], MeetNotes.unlabeled(lines)
+  end
 end

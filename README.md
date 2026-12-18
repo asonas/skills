@@ -44,7 +44,7 @@ herdr-lead --muse-task notify--> oyakata --> results written back to the item
 - `herdr-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
 - Nothing pushes, opens pull requests or writes to outside services because of an item. Those need asonas's direct instruction in the parent session's terminal.
 - To call `yarukoto` from shells outside the plugin, such as Muse over SSH, link the script from this clone: `ln -s ~/ghq/github.com/asonas/skills/skills/yarukoto/scripts/yarukoto ~/.local/bin/yarukoto`.
-- `meet-notes-sync` saves Google Meet "Notes by Gemini" documents into the Vault from a weekday LaunchAgent and adds proposals for asonas's own follow-ups. Proposals start as `proposed` like any agent addition.
+- `meet-notes-sync` saves Google Meet "Notes by Gemini" documents into the Vault from a weekday LaunchAgent, archives the mails it saved, and adds proposals for asonas's own follow-ups. Proposals start as `proposed` like any agent addition.
 - `people-graph` writes one Vault note per coworker, team and recurring meeting from Calendar, Slack and esa on weekday mornings, linked so Obsidian's Graph View shows asonas's work relationships. It writes only facts and never touches text outside its generated block.
 
 The decision records behind this setup are private and live in the Vault.

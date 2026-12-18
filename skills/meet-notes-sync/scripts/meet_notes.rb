@@ -80,6 +80,72 @@ module MeetNotes
     {}
   end
 
+  # The mail threads the fetch pass saw, read from the tool results rather
+  # than from the model's final summary: search_threads tells whether a
+  # thread is in the inbox, and get_thread gives the document links in its
+  # body. Threads search_threads did not list are left out, because their
+  # inbox state is unknown.
+  def mail_threads(stream_lines)
+    calls = {}
+    inbox = {}
+    docs = Hash.new { |h, k| h[k] = [] }
+    each_part(stream_lines) do |part|
+      if part['type'] == 'tool_use'
+        name = part['name'].to_s
+        calls[part['id']] = [:search] if name.end_with?('Gmail__search_threads')
+        calls[part['id']] = [:thread, part.dig('input', 'threadId')] if name.end_with?('Gmail__get_thread')
+      elsif part['type'] == 'tool_result' && (call = calls[part['tool_use_id']])
+        text = result_text(part['content'])
+        if call[0] == :search
+          searched_inbox(text).each { |id, in_inbox| inbox[id] = in_inbox }
+        elsif call[1]
+          docs[call[1]] |= doc_ids_in(text)
+        end
+      end
+    end
+    inbox.to_h { |id, in_inbox| [id, { inbox: in_inbox, doc_ids: docs[id] }] }
+  end
+
+  def searched_inbox(text)
+    threads = JSON.parse(text)['threads'] || []
+    threads.filter_map do |t|
+      messages = t['messages'] or next
+      [t['id'], messages.any? { |m| Array(m['labelIds']).include?('INBOX') }]
+    end
+  rescue JSON::ParserError
+    []
+  end
+
+  # A thread is archived only when it is still in the inbox and every
+  # document it links to is saved in the Vault. A mail whose document could
+  # not be read stays in the inbox, so it is not lost from sight.
+  def archivable(mail_threads, saved_doc_ids)
+    saved = saved_doc_ids.to_a
+    mail_threads.select { |_, t| t[:inbox] && t[:doc_ids].any? && (t[:doc_ids] - saved).empty? }.keys.sort
+  end
+
+  # Thread IDs whose unlabel_thread call returned without an error.
+  def unlabeled(stream_lines)
+    calls = {}
+    done = []
+    each_part(stream_lines) do |part|
+      if part['type'] == 'tool_use' && part['name'].to_s.end_with?('Gmail__unlabel_thread')
+        calls[part['id']] = part.dig('input', 'threadId')
+      elsif part['type'] == 'tool_result' && calls.key?(part['tool_use_id']) && !part['is_error']
+        done << calls[part['tool_use_id']]
+      end
+    end
+    done.compact.uniq
+  end
+
+  def each_part(stream_lines, &block)
+    stream_lines.each do |line|
+      event = JSON.parse(line) rescue next
+      content = event.dig('message', 'content')
+      content.each(&block) if content.is_a?(Array)
+    end
+  end
+
   # Kikimimi recordings of the same meeting: same date and name, any start
   # time, with or without a -N suffix for split recordings.
   def kikimimi_matches(meeting, kikimimi_files)

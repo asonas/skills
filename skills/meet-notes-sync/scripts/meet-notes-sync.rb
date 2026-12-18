@@ -4,7 +4,7 @@
 # Saves Google Meet "Notes by Gemini" documents found in Gmail into the
 # Vault, then has Claude propose asonas's own follow-ups to yarukoto.
 #
-#   meet-notes-sync.rb run [--days N] [--no-propose]
+#   meet-notes-sync.rb run [--days N] [--no-propose] [--no-archive]
 #   meet-notes-sync.rb propose <note.md>
 #   meet-notes-sync.rb mark-reviewed <note.md>
 #   meet-notes-sync.rb install       # LaunchAgent + ~/.local/bin wrapper
@@ -33,6 +33,8 @@ MODEL = ENV.fetch('MEET_NOTES_MODEL', 'sonnet')
 
 GMAIL = %w[mcp__claude_ai_Gmail__search_threads mcp__claude_ai_Gmail__get_thread mcp__claude_ai_Gmail__get_message].freeze
 DRIVE_DOWNLOAD = 'mcp__claude_ai_Google_Drive__download_file_content'
+# Removing INBOX from a thread is how Gmail archives it.
+ARCHIVE = 'mcp__claude_ai_Gmail__unlabel_thread'
 
 def log(msg)
   warn "#{Time.now.iso8601} #{msg}"
@@ -125,7 +127,34 @@ def fetch(vault, days)
     saved << path
     log "saved #{path}"
   end
-  saved
+  lines
+end
+
+def archive_prompt(thread_ids)
+  <<~PROMPT
+    Gmail のスレッドをアーカイブする。次の threadId それぞれについて、Gmail の unlabel_thread を
+    labelIds=["INBOX"] で 1 回だけ呼ぶ。ほかの道具は呼ばず、ほかのスレッドには触れない。
+    #{thread_ids.map { |id| "- #{id}" }.join("\n")}
+    最後に「済」とだけ出力する。
+  PROMPT
+end
+
+# Archives (removes INBOX from) the Gemini mails whose documents are all
+# saved in the Vault. The thread list comes from the fetch pass's own tool
+# results, and the notes are read again from the Vault, so a mail is
+# archived only after its note exists on disk.
+def archive(vault, fetch_lines)
+  saved = MeetNotes.known_doc_ids(note_files(vault).map { |f| File.read(f) })
+  ids = MeetNotes.archivable(MeetNotes.mail_threads(fetch_lines), saved)
+  return if ids.empty?
+
+  lines = claude(archive_prompt(ids), [ARCHIVE], 'archive')
+  done = MeetNotes.unlabeled(lines)
+  log "archived #{done.size}/#{ids.size}: #{done.join(' ')}"
+  stray = done - ids
+  log "warning: unlabel_thread touched threads outside the list: #{stray.join(' ')}" unless stray.empty?
+  missed = ids - done
+  log "not archived: #{missed.join(' ')}" unless missed.empty?
 end
 
 def memo_part(text)
@@ -254,15 +283,18 @@ end
 if $PROGRAM_NAME == __FILE__
   days = 4
   propose_new = true
+  archive_saved = true
   args = OptionParser.new do |o|
     o.on('--days N', Integer) { |n| days = n }
     o.on('--no-propose') { propose_new = false }
+    o.on('--no-archive') { archive_saved = false }
   end.parse(ARGV)
   case args.shift
   when 'run'
     with_lock do
       vault = vault_dir
-      fetch(vault, days)
+      fetch_lines = fetch(vault, days)
+      archive(vault, fetch_lines) if archive_saved
       unreviewed(vault).each { |f| propose(f) } if propose_new
     end
   when 'propose' then with_lock { propose(File.expand_path(args.fetch(0))) }
