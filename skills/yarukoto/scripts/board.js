@@ -487,6 +487,7 @@ function showEditor(item) {
   updateKind();
   initial = values();
   showBody(Boolean($('body').value.trim()));
+  openChat(editing);
   if (!editor.open) editor.showModal();
   editor.scrollTop = 0;
   $('title').focus();
@@ -518,6 +519,121 @@ function closeEditor() {
   ++opening;
   editor.close();
 }
+
+// Conversation with Claude about the item open in the editor.
+let chatItem = null;
+let chatPoll;
+const chatPath = item => itemPath(item) + '/chat';
+const editBlock = /```yarukoto-edit\s*\n([\s\S]*?)\n```/;
+
+function openChat(item) {
+  clearTimeout(chatPoll);
+  chatItem = item;
+  $('chat').hidden = !item;
+  $('chat-log').replaceChildren();
+  $('chat-status').textContent = '';
+  $('chat-input').value = '';
+  if (item) loadChat(item);
+}
+
+async function loadChat(item) {
+  clearTimeout(chatPoll);
+  try {
+    const data = await fetchJSON(chatPath(item));
+    if (chatItem !== item || !editor.open) return;
+    renderChat(data);
+    if (data.running) chatPoll = setTimeout(() => loadChat(item), 2000);
+  } catch (error) {
+    if (chatItem === item) $('chat-status').textContent = error.message;
+  }
+}
+
+function proposal(text) {
+  const match = editBlock.exec(text);
+  if (!match) return null;
+  try {
+    const value = JSON.parse(match[1]);
+    const result = {};
+    for (const key of ['title', 'body']) if (typeof value[key] === 'string') result[key] = value[key];
+    return Object.keys(result).length ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderChat(data) {
+  const log = $('chat-log');
+  log.replaceChildren(...data.turns.map(turn => {
+    const row = el('li', null, 'turn ' + turn.role);
+    const who = { user: 'あなた', assistant: 'Claude', error: 'エラー' }[turn.role] || turn.role;
+    row.append(el('span', who, 'who'));
+    const text = turn.role === 'assistant' ? turn.text.replace(editBlock, '').trim() : turn.text;
+    row.append(turn.role === 'assistant' ? markdown(text) : el('p', text));
+    if (turn.role === 'assistant') {
+      const tools = el('div', null, 'turn-actions');
+      const edit = proposal(turn.text);
+      if (edit) {
+        const apply = el('button', '編集画面に反映');
+        apply.type = 'button';
+        apply.addEventListener('click', () => {
+          if (edit.title != null) $('title').value = edit.title;
+          if (edit.body != null) {
+            $('body').value = edit.body;
+            showBody(false);
+          }
+          notify('案を反映しました。保存すると項目が変わります');
+        });
+        tools.append(apply);
+      }
+      const keep = el('button', 'やりとりに残す');
+      keep.type = 'button';
+      keep.addEventListener('click', () => recordChat(text));
+      tools.append(keep);
+      row.append(tools);
+    }
+    return row;
+  }));
+  $('chat-send').disabled = data.running;
+  $('chat-status').textContent = data.running ? 'Claude が調べています…' : '';
+  const last = data.turns.at(-1);
+  if (!data.running && last?.role === 'user') $('chat-status').textContent = '返事がありません。もう一度送ってください。';
+  log.lastElementChild?.scrollIntoView({ block: 'nearest' });
+}
+
+async function sendChat() {
+  const item = chatItem;
+  const message = $('chat-input').value.trim();
+  if (!item || !message || $('chat-send').disabled) return;
+  $('chat-send').disabled = true;
+  try {
+    renderChat(await fetchJSON(chatPath(item), { message }));
+    $('chat-input').value = '';
+    chatPoll = setTimeout(() => loadChat(item), 2000);
+  } catch (error) {
+    $('chat-status').textContent = error.message;
+    $('chat-send').disabled = false;
+  }
+}
+
+async function recordChat(text) {
+  const item = chatItem;
+  if (!item || !confirm('この返事を項目のやりとりに残しますか？')) return;
+  try {
+    await api(chatPath(item) + '/note', { text });
+    notify('やりとりに残しました');
+  } catch (error) {
+    $('chat-status').textContent = error.message;
+  }
+}
+
+$('chat-send').addEventListener('click', sendChat);
+$('chat-input').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+    event.preventDefault();
+    sendChat();
+  }
+});
+editor.addEventListener('close', () => { clearTimeout(chatPoll); chatItem = null; });
 
 function setSaving(busy) {
   saving = busy;

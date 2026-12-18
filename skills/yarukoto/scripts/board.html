@@ -100,6 +100,16 @@
         <label>期日<input id="due" type="date"></label>
         <label class="wide">URL<input id="url" type="text" inputmode="url" placeholder="https://" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
       </fieldset>
+      <section id="chat" aria-labelledby="chat-heading" hidden>
+        <h3 id="chat-heading">Claude と相談</h3>
+        <p class="chat-hint">Claude は Vault と Slack・esa・Drive を読むだけで、項目は変えません。案は「編集画面に反映」してから保存します。</p>
+        <ol id="chat-log" aria-live="polite"></ol>
+        <textarea id="chat-input" rows="3" aria-label="Claude への相談" placeholder="この項目について相談する（⌘Enter で送信）"></textarea>
+        <div class="chat-actions">
+          <span id="chat-status" role="status"></span>
+          <button id="chat-send" type="button">送信</button>
+        </div>
+      </section>
       <p id="form-error" role="alert"></p>
       <div class="dialog-actions">
         <button id="refresh" type="button" hidden>最新版を読み込む</button>

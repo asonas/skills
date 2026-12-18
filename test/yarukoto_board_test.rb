@@ -476,4 +476,78 @@ class YarukotoBoardTest < Minitest::Test
       assert_equal '200', request.code
     end
   end
+
+  def fake_chat_claude
+    path = File.join(@root, 'bin', 'chat-claude')
+    reply = File.join(@root, 'chat-reply.json')
+    File.write(reply, JSON.generate('result' => "完了の条件を決めましょう。\n```yarukoto-edit\n{\"title\": \"新しい題名\"}\n```",
+                                    'session_id' => 's-1', 'is_error' => false))
+    File.write(path, <<~SH)
+      #!/bin/sh
+      printf '%s\\0' "$@" "--END--" >> "#{@root}/claude-args"
+      sleep 0.3
+      cat "#{reply}"
+    SH
+    FileUtils.chmod(0o755, path)
+    path
+  end
+
+  def chat_until_answered(id)
+    Timeout.timeout(8) do
+      loop do
+        data = JSON.parse(request("/api/items/#{id}/chat").body)
+        return data unless data['running']
+
+        sleep 0.1
+      end
+    end
+  end
+
+  def test_chat_runs_claude_read_only_and_resumes_the_session
+    id = seed('--area', 'work', '--body', '本文の依頼', '相談する項目')
+    start({ 'YARUKOTO_CLAUDE' => fake_chat_claude })
+    first = post("/api/items/#{id}/chat", { 'message' => 'これは済んでいる？' })
+    assert first['running']
+    assert_equal '409', request("/api/items/#{id}/chat", body: { 'message' => '続き' }).code
+    data = chat_until_answered(id)
+    assert_equal %w[user assistant], data['turns'].map { |t| t['role'] }
+    assert_includes data['turns'].last['text'], 'yarukoto-edit'
+    post("/api/items/#{id}/chat", { 'message' => '題名を直して' })
+    chat_until_answered(id)
+
+    args = File.read(File.join(@root, 'claude-args')).split("\0").slice_after('--END--').map { |a| a[0...-1] }
+    assert_equal 2, args.size
+    first_args, second_args = args
+    assert_includes first_args[1], '相談する項目'
+    assert_includes first_args[1], '本文の依頼'
+    refute_includes first_args, '--resume'
+    assert_equal 's-1', second_args[second_args.index('--resume') + 1]
+    assert_equal '題名を直して', second_args[1]
+    allowed = first_args[first_args.index('--allowedTools') + 1]
+    refute_match(/\bBash\b|\bEdit\b|\bWrite\b/, allowed)
+    assert_includes first_args[first_args.index('--disallowedTools') + 1], 'Bash'
+    # The user's default permission mode may auto-approve tools outside the list.
+    assert_equal 'dontAsk', first_args[first_args.index('--permission-mode') + 1]
+    assert_equal '本文の依頼', detail(id)['body'], 'chatting must not change the item'
+    refute Dir.exist?(File.join(@store, 'chat'))
+  end
+
+  def test_chat_note_records_a_reply_and_rejects_foreign_origins
+    id = seed('記録する項目')
+    start
+    assert_equal '403', request("/api/items/#{id}/chat/note", body: { 'text' => 'x' },
+                                                               headers: { 'Origin' => 'https://evil.example' }).code
+    assert_equal '400', request("/api/items/#{id}/chat", body: { 'message' => '  ' }).code
+    assert_equal '400', request('/api/items/..%2Fx/chat').code
+    post("/api/items/#{id}/chat/note", { 'text' => "要点: 来週までに決める\n二行目" })
+    assert_includes cli('show', id), 'asonas: 要点: 来週までに決める'
+  end
+
+  def test_chat_reports_a_failed_claude_run
+    id = seed('失敗する項目')
+    start
+    post("/api/items/#{id}/chat", { 'message' => '調べて' })
+    data = chat_until_answered(id)
+    assert_equal 'error', data['turns'].last['role']
+  end
 end

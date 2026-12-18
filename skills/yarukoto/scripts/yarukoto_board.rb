@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'timeout'
+require_relative 'board_chat'
 
 module Yarukoto
   module Board
@@ -139,6 +140,16 @@ module Yarukoto
 
       member = %r{\A/api/items/([^/]+)\z}.match(path)
       return [200, 'application/json', detail(*Yarukoto.load(member[1]))] if method == 'GET' && member
+
+      chat = %r{\A/api/items/([^/]+)/chat(/note)?\z}.match(path)
+      if chat
+        id, note = chat.captures
+        return [200, 'application/json', BoardChat.show(id)] if method == 'GET' && !note
+        return [200, 'application/json', BoardChat.send_message(id, data['message'])] if method == 'POST' && !note
+        if method == 'POST'
+          return [200, 'application/json', WRITE_LOCK.synchronize { BoardChat.record(id, data['text']) }]
+        end
+      end
 
       if method == 'POST'
         # Keep multi-step writes together. Readers see atomically replaced Markdown files.
