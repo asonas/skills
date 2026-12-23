@@ -32,13 +32,31 @@ asonas に頼まれた作業が asonas 本人のものなら、追加時に `--o
 Things の項目を消しても yarukoto は変わらず、警告だけを出す。`things_id` が対応を持つ。
 Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の `things_areas` で変更できる。
 
-`watch` は、項目が待っている GitHub Issue・PR、Jira、Slack スレッドの URL を持つ YAML リスト。`url` とは別に指定する。
+`watch` は、項目が待っている GitHub Issue・PR、Jira、Slack スレッド、esa の記事の URL を持つ YAML リスト。`url` とは別に指定する。
 `yarukoto add --watch URL --watch URL <title>` で追加し、`yarukoto set <id> watch=u1,u2` で置き換え、`watch=` で外す。
 `yarukoto watch --add <id> <url>...` は http(s) URL を重複なく追記する。
 `yarukoto watch [--dry-run] [--area A] [--anytime]` は、このマシンが受け持つ area の done・dropped 以外（proposed を含む）を平日9:00〜20:00に見回る。
 URLの見回りは初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。URLの変化では項目の状態は変えない。
-GitHub は gh、Jira・Slack は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
+GitHub は gh、Jira・Slack・esa は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
 `--dry-run` は予定の note を表示し、項目・watch.json の更新や親方への通知をしない。`--anytime` は時間制限を外す。
+
+`yarukoto intake [--dry-run]` は、Jira・Slack・esa から asonas への新しい依頼を探して提案にする。`watch` の見回りでも 1 時間に 1 回動く。
+
+- 対象は、Jira で新しく割り当てられたチケット、Slack の本人宛てメンションと DM、esa で本人宛てに書かれた記事とコメントのうち、作業・返事・判断を求めるもの。
+- 同じチケット・スレッド・記事か、同じ作業の開いた項目があれば、新しく作らずそのやりとりに書き、URL を `watch` に加える。
+- 新しい項目は送り主が `watch` の `proposed` で、URL は `watch` に入る。1 つのサービスにつき 1 回 5 件までで、残りは次の回に入る。
+- `yarukoto-config.md` の `intake` に書いたサービスだけを読む。esa は本人のスクリーンネームとチームが要る。
+
+  ```yaml
+  intake:
+    work:
+      jira: true
+      slack: true
+      esa:
+        name: <esa のスクリーンネーム>
+        teams: [<チーム>]
+  ```
+- 失敗すると、親方に `[yarukoto] intake <サービス> failed` が 1 度届く。確かめるには `yarukoto intake --dry-run` を実行し、`watch.log` を読む。
 
 定期実行は、以下を確認して asonas が手で登録する。
 

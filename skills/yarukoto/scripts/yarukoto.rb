@@ -299,7 +299,8 @@ module Yarukoto
       return warn("yarukoto: the #{handling_area(data)} parent runs on #{elsewhere}; it picks this up on its next round")
     end
 
-    return if ENV['REX_BLOCK'] && parent_terminal == ENV['REX_BLOCK']
+    # What watch finds is news to the parent even when it ran watch itself.
+    return if data['from'] != 'watch' && ENV['REX_BLOCK'] && parent_terminal == ENV['REX_BLOCK']
 
     muse_task('tell', "[yarukoto] #{event} #{id} kind=#{data['kind']} status=#{data['status']} from=#{data['from']}")
   rescue Error => e
@@ -311,7 +312,8 @@ module Yarukoto
     "\n#{text}#{notes}"
   end
 
-  def add(argv, body: nil, out: $stdout)
+  # from is for callers inside this script, whose source is not the caller's claim.
+  def add(argv, body: nil, from: nil, out: $stdout)
     opts = { kind: 'task' }
     parser = OptionParser.new do |o|
       o.on('--kind KIND') { |v| opts[:kind] = v }
@@ -336,12 +338,12 @@ module Yarukoto
     Date.iso8601(opts[:due]) if opts[:due]
     raise Error, "unknown area: #{opts[:area]} (#{AREAS.join(', ')})" if opts[:area] && !AREAS.include?(opts[:area])
 
-    from = source(opts[:from])
+    from ||= source(opts[:from])
     body ||= opts[:body] == '-' ? $stdin.read : opts[:body].to_s
     terminal = ENV['REX_BLOCK'].to_s
     data = {
       'kind' => opts[:kind], 'area' => opts[:area] || classify(opts[:repo]), 'title' => rest.first.strip,
-      'status' => from == 'agent' ? 'proposed' : 'todo', 'from' => from,
+      'status' => %w[agent watch].include?(from) ? 'proposed' : 'todo', 'from' => from,
       'owner' => opts[:owner],
       'terminal' => terminal.empty? ? nil : terminal,
       'repo' => opts[:repo], 'url' => opts[:url], 'watch' => opts[:watch], 'cycle' => cycle, 'due' => opts[:due],
@@ -543,6 +545,7 @@ module Yarukoto
 
     oyakata_hosts: the machine that runs oyakata for each area. Set with yarukoto parent --claim --area AREA.
     repo_owners: repository owners (GitHub user or organisation) whose items belong to each area. Edit by hand.
+    intake: area => services to find new requests in. See yarukoto --help. Edit by hand.
     things_areas: area => Things area name; defaults are work: 仕事 and personal: 個人. Edit by hand.
     Items whose area cannot be told are added as unsorted, and the personal parent sorts them.
   TEXT
@@ -744,9 +747,12 @@ module Yarukoto
     elsif uri.host.end_with?('.atlassian.net')
       key = uri.path[%r{\A/browse/([A-Z][A-Z0-9_]*-\d+)}, 1] || URI.decode_www_form(uri.query.to_s).to_h['selectedIssue']
       { kind: 'jira', cloudId: uri.host, key: key, name: key } if key&.match?(/\A[A-Z][A-Z0-9_]*-\d+\z/)
-    elsif uri.host.end_with?('.slack.com') && (m = uri.path.match(%r{\A/archives/(C[^/]+)/p(\d{10})(\d{6})/?\z}))
+    elsif uri.host.end_with?('.slack.com') && (m = uri.path.match(%r{\A/archives/([CDG][^/]+)/p(\d{10})(\d{6})/?\z}))
       ts = URI.decode_www_form(uri.query.to_s).to_h['thread_ts'] || "#{m[2]}.#{m[3]}"
       { kind: 'slack', channel_id: m[1], message_ts: ts, name: "Slack スレッド #{m[1]}/#{ts}" }
+    elsif uri.host.end_with?('.esa.io') && (m = uri.path.match(%r{\A/posts/(\d+)/?\z}))
+      team = uri.host.delete_suffix('.esa.io')
+      { kind: 'esa', team: team, number: m[1], name: "esa #{team}##{m[1]}" }
     end
   rescue Error, URI::InvalidURIError, ArgumentError
     nil
@@ -787,12 +793,15 @@ module Yarukoto
       Jiraの形式: {"url":"...","kind":"jira","status":"...","updated":"...","comment_count":0,"last_comment_author":"..."}
       Slackはslack_read_threadにchannel_idとmessage_tsを渡す。
       Slackの形式: {"url":"...","kind":"slack","reply_count":0,"latest_reply_ts":"...","latest_reply_author":"..."}
+      esaはesa_get_postとesa_get_post_commentsにチーム名と記事番号を渡す。comment_countはコメントの総数。
+      esaの形式: {"url":"...","kind":"esa","revision":0,"comment_count":0,"last_comment_author":"..."}
       対象: #{JSON.generate(targets)}
     TEXT
-    rows = claude_rows(prompt, 'ToolSearch mcp__claude_ai_Atlassian_MCP__getJiraIssue mcp__claude_ai_Atlassian_MCP__listJiraIssueComments mcp__claude_ai_Slack__slack_read_thread', 'claude')
+    allowed = 'ToolSearch mcp__claude_ai_Atlassian_MCP__getJiraIssue mcp__claude_ai_Atlassian_MCP__listJiraIssueComments mcp__claude_ai_Slack__slack_read_thread mcp__claude_ai_esa__esa_get_post mcp__claude_ai_esa__esa_get_post_comments'
+    rows = claude_rows(prompt, allowed, 'claude')
     targets.to_h do |url, target|
       row = rows.find { |r| r.is_a?(Hash) && r['url'] == url }
-      required = target[:kind] == 'jira' ? %w[status updated] : %w[reply_count]
+      required = { 'jira' => %w[status updated], 'slack' => %w[reply_count], 'esa' => %w[revision comment_count] }.fetch(target[:kind])
       if row && !row.key?('error') && required.all? { |k| !row[k].nil? }
         [url, row.reject { |k, _| %w[url kind].include?(k) }]
       else
@@ -805,11 +814,17 @@ module Yarukoto
   end
 
   def claude_rows(prompt, allowed, suffix)
+    claude_run(prompt, allowed, suffix).first
+  end
+
+  # [rows, text of every tool result]. connector is the tool name prefix the
+  # run depends on.
+  def claude_run(prompt, allowed, suffix, model: ENV.fetch('YARUKOTO_WATCH_MODEL', 'haiku'), limit: 180, connector: nil)
     log_dir = File.join(state_dir, 'watch-logs')
     FileUtils.mkdir_p(log_dir)
     path = File.join(log_dir, "#{Time.now.strftime('%Y%m%dT%H%M%S%6N')}-#{suffix}.jsonl")
     command = [ENV.fetch('YARUKOTO_CLAUDE', "#{Dir.home}/.local/share/mise/installs/claude/latest/claude"),
-               '-p', prompt, '--model', ENV.fetch('YARUKOTO_WATCH_MODEL', 'haiku'), '--disable-slash-commands',
+               '-p', prompt, '--model', model, '--disable-slash-commands',
                '--tools', 'ToolSearch', '--no-session-persistence', '--allowedTools',
                allowed,
                '--output-format', 'stream-json', '--verbose']
@@ -819,7 +834,7 @@ module Yarukoto
       input.close
       reader = Thread.new { File.open(path, 'w') { |f| IO.copy_stream(output, f) } }
       err_reader = Thread.new { errors = error.read }
-      unless wait.join(180)
+      unless wait.join(limit)
         Process.kill('KILL', -wait.pid)
         wait.join
       end
@@ -834,21 +849,28 @@ module Yarukoto
     rescue JSON::ParserError
       nil
     end
-    has_tool_result = lambda do |value|
+    tool_results = lambda do |value|
       case value
-      when Hash then value['type'] == 'tool_result' || value.values.any? { |v| has_tool_result.call(v) }
-      when Array then value.any? { |v| has_tool_result.call(v) }
-      else false
+      when Hash then value['type'] == 'tool_result' ? [value] : value.values.flat_map { |v| tool_results.call(v) }
+      when Array then value.flat_map { |v| tool_results.call(v) }
+      else []
       end
     end
-    raise Error, 'claude returned no tool_result' unless events.any? { |e| has_tool_result.call(e) }
+    results = tool_results.call(events)
+    if results.empty?
+      offered = events.find { |e| e['type'] == 'system' && e['tools'].is_a?(Array) }&.fetch('tools')
+      missing = connector && offered && offered.none? { |tool| tool.to_s.start_with?(connector) }
+      raise Error, "claude returned no tool_result#{"; it has no #{connector}* tools, so connect that service in claude.ai" if missing}"
+    end
 
     result = events.reverse.find { |e| e['type'] == 'result' }
     text = result&.fetch('result', '').to_s.strip.sub(/\A```(?:json)?\s*/, '').sub(/\s*```\z/, '')
     rows = JSON.parse(text)
     raise Error, 'claude result is not an array' unless rows.is_a?(Array)
+    # A refused or failed search must not look like "nothing new".
+    raise Error, 'every tool call failed' if connector && rows.empty? && results.all? { |r| r['is_error'] }
 
-    rows
+    [rows, JSON.generate(results)]
   end
 
   def wake_claude(targets, time)
@@ -939,6 +961,11 @@ module Yarukoto
         end
       elsif parts.empty? && before['updated'] != after['updated']
         parts << "#{name} が更新"
+      end
+    when 'esa'
+      parts << "#{name} の記事が更新" if before['revision'] != after['revision']
+      if before['comment_count'] != after['comment_count']
+        parts << "#{name} に#{by.(after['last_comment_author'])}コメント（#{before['comment_count']}→#{after['comment_count']}）"
       end
     when 'slack'
       if %w[reply_count latest_reply_ts].any? { |k| before[k].to_s != after[k].to_s }
@@ -1039,6 +1066,27 @@ module Yarukoto
       end
       watch_wake(areas, time, opts[:dry])
     end
+    intake_module.run(areas, time) unless opts[:dry]
+  end
+
+  def intake_module
+    require_relative 'yarukoto_intake'
+    Intake
+  end
+
+  def intake(argv)
+    area = nil
+    dry = false
+    rest = OptionParser.new do |o|
+      o.on('--area AREA') { |v| area = v }
+      o.on('--dry-run') { dry = true }
+    end.parse(argv)
+    raise Error, 'intake takes only --area and --dry-run' unless rest.empty?
+
+    areas = areas_for(area)
+    raise Error, 'intake is not set for the areas of this machine; see intake in yarukoto-config.md' if intake_module.enabled(areas).empty?
+
+    Intake.run(areas, current_time, dry: dry, force: true)
   end
 
   def watch_plist
@@ -1279,10 +1327,17 @@ module Yarukoto
       yarukoto watch [--dry-run] [--area A] [--anytime]  check external changes on weekdays 9:00–20:00
       yarukoto watch --add <id> <url>...  append unique http(s) URLs to the watch YAML list
       yarukoto watch --plist             print launchd configuration; see SKILL.md for installation
+      yarukoto intake [--area A] [--dry-run]  propose new requests from Jira, Slack and esa now
       yarukoto flags [--area A] [--json]  list stalled or inconsistent items; prints nothing when clean
       yarukoto asks [--area A] [--json]   list the questions waiting for asonas's answer
       yarukoto board [--port N]          open a local kanban server (default: 4848)
       yarukoto board --plist   print launchd configuration; see SKILL.md for installation
+
+    intake also runs with watch, once an hour. It reads only the sources set in
+    yarukoto-config.md under intake: AREA: (jira: true, slack: true,
+    esa: {name: SCREEN_NAME, teams: [TEAM]}). An open item for the same ticket,
+    thread or post gets a note; anything else becomes a proposal from watch, at
+    most 5 per source and run. --dry-run prints them and changes nothing.
 
     flags and asks cover the items of this machine's areas and are tab-separated.
     flags: flag, id, title, detail. Flags are no-lead, lead-gone, lead-stopped,
@@ -1328,6 +1383,7 @@ module Yarukoto
     when 'parent' then parent(rest)
     when 'things-sync' then things_sync(rest)
     when 'watch' then watch(rest)
+    when 'intake' then intake(rest)
     when 'flags' then flags(rest)
     when 'asks' then asks(rest)
     when 'board'
