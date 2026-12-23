@@ -242,9 +242,13 @@ function card(item) {
   }
 
   // Only tasks move between bands. Habits and reading items are grouped by kind, not status.
-  if (item.kind === 'task' && !pendingStatuses.has(item.id)) {
+  if (item.kind === 'task') {
     node.draggable = true;
     node.addEventListener('dragstart', event => {
+      if (pendingStatuses.has(item.id)) {
+        event.preventDefault();
+        return;
+      }
       dragging = { item, controls: node.querySelector('.actions') };
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', item.title);
