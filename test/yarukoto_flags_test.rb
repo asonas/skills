@@ -20,13 +20,13 @@ class YarukotoFlagsTest < Minitest::Test
     bin = File.join(@root, 'bin')
     FileUtils.mkdir_p([@store, bin])
     fake(bin, 'muse-task', <<~'RUBY')
-      abort 'muse-task: cannot reach hc' if ENV['FAKE_LEADS_FAIL']
+      abort 'muse-task: cannot reach Rex' if ENV['FAKE_LEADS_FAIL']
       puts File.read(File.join(ENV.fetch('FAKE_ROOT'), 'leads.json'))
     RUBY
     @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'), 'VAULT_HOST' => 'test',
              'YARUKOTO_NOW' => NOW, 'YARUKOTO_MUSE_TASK' => File.join(bin, 'muse-task'), 'FAKE_ROOT' => @root,
              'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{bin}:#{ENV.fetch('PATH')}",
-             'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil }
+             'CLAUDECODE' => nil, 'REX_BLOCK' => nil }
     File.write(File.join(@store, 'yarukoto-config.md'),
                YAML.dump('oyakata_hosts' => { 'work' => 'test', 'personal' => 'test' }) + "---\n")
     @count = 0
@@ -145,7 +145,7 @@ class YarukotoFlagsTest < Minitest::Test
     expected = { none => ['no-lead'], old => ['waiting-stale'] }
     assert_equal expected, flagged(env: { 'FAKE_LEADS_FAIL' => '1' })
     _, err = yk('flags', env: { 'FAKE_LEADS_FAIL' => '1' })
-    assert_includes err, 'cannot reach hc'
+    assert_includes err, 'cannot reach Rex'
     ['not json', '{}', '[1]'].each do |listing|
       File.write(File.join(@root, 'leads.json'), listing)
       assert_equal expected, flagged, listing
@@ -266,12 +266,13 @@ class YarukotoFlagsTest < Minitest::Test
 
   # The fake above stands in for this contract everywhere else.
   def test_reads_leads_from_the_real_muse_task
-    fake(File.join(@root, 'bin'), 'hc', <<~'RUBY')
-      puts(ARGV.first == 'ls' ? '{"terminals":[]}' : '{"state":"live","status":{"state":"idle"}}')
+    fake(File.join(@root, 'bin'), 'rex', <<~'RUBY')
+      puts '{"records":[{"state":"done"}]}'
     RUBY
     task = File.join(@root, 'muse', 'lead-real')
     FileUtils.mkdir_p(task)
     File.write(File.join(task, 'meta'), "repo=/repo\n")
+    File.write(File.join(task, 'launch.json'), '{"initial_windows":[{"block_ids":["block:b1"]}]}')
     File.write(File.join(task, 'status.json'), JSON.generate(updated_at: '2026-12-10T02:00:00Z', doing: 'x', needs: 'asonas: ok?'))
     id = item('doing', lead: 'lead-real')
     env = { 'YARUKOTO_MUSE_TASK' => nil }

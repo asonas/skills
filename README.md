@@ -29,15 +29,17 @@ Edit skill sources here and publish reviewed changes to `main`; installed plugin
 Three skills work together to turn to-do items into reviewed commits.
 
 ```
-asonas / Muse / any Herdr pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
+asonas / Muse / any Rex pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
                                          \--one-line notice--> oyakata (parent session, /loop)
-oyakata --muse-task start--> herdr-lead (Claude lead) --hc--> Codex coder
+oyakata --muse-task start--> herdr-lead (Claude lead, own Rex session) --rex split--> Codex coder
 herdr-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
 - `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals. The parent session places each one on a value x required-judgment matrix and either accepts it or asks asonas.
 - `owner: asonas` marks tasks for asonas to do personally; oyakata leaves them to asonas. `yarukoto things-sync` syncs these tasks with Things 3 only for this machine's assigned areas.
 - `oyakata` is a Claude Code session that asonas runs through `/loop`. Each call is one round: it hands repository tasks to leads, answers read-only tasks itself, and records results on the items. Notices make a long loop interval sufficient.
+- All of it runs in Rex. Start the parent with `rex new oyakata -c ~ -- claude "/loop 30m /asonas:oyakata"` and open the `oyakata` session. Each lead is a Rex session named after it, with its coders as panes, so the session picker shows which ones are done or blocked.
+- Notices go to an inbox file that the parent waits on, not to its pane, so they cannot be mixed into text asonas is typing.
 - Items reach every machine through Obsidian Sync, so any machine may add them, and item IDs carry the machine name.
 - Items belong to an area, `work` or `personal`, and each area has one `oyakata` on the machine that holds its repositories, registered with `yarukoto parent --claim --area`. Two parents of one area would pick up the same task before Sync shows the other's claim.
 - Callers do not pick the area. It comes from the repository owner listed in the vault's `yarukoto/yarukoto-config.md`; otherwise the item is `unsorted` and the personal parent, which runs on an always-on machine, sorts it.

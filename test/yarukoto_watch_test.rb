@@ -20,7 +20,7 @@ class YarukotoWatchTest < Minitest::Test
     [@store, @state, @bin].each { |p| FileUtils.mkdir_p(p) }
     @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => @state, 'VAULT_HOST' => 'test',
              'YARUKOTO_NOW' => '2026-12-03T10:00:00+09:00', 'CLAUDECODE' => nil,
-             'HC_TERMINAL_ID' => nil, 'PATH' => "#{@bin}:#{ENV.fetch('PATH')}",
+             'REX_BLOCK' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{@bin}:#{ENV.fetch('PATH')}",
              'YARUKOTO_CLAUDE' => File.join(@bin, 'claude'), 'FAKE_ROOT' => @root }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
     fake('gh', <<~'RUBY')
@@ -35,10 +35,6 @@ class YarukotoWatchTest < Minitest::Test
       abort 'failed' if ENV['CLAUDE_FAIL']
       puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', content: 'data'}]}) unless ENV['NO_TOOL']
       puts JSON.generate(type: 'result', result: File.read(File.join(root, 'claude.json')))
-    RUBY
-    fake('hc', <<~'RUBY')
-      File.open(File.join(ENV.fetch('FAKE_ROOT'), 'hc'), 'a') { |f| f.puts ARGV.join(' ') }
-      puts JSON.generate(terminals: [{address: 'parent'}])
     RUBY
     File.write(File.join(@store, 'yarukoto-config.md'), YAML.dump('oyakata_hosts' => { 'work' => 'test' }) + "---\n")
     github
@@ -106,11 +102,11 @@ class YarukotoWatchTest < Minitest::Test
     refute data.key?('wake')
     assert_includes text(id), 'watch: 寝かせ明け: 時刻 2026-12-03T10:00:00+09:00 を過ぎた'
     assert_empty calls
-    sends = File.readlines(File.join(@root, 'hc')).grep(/^send /)
+    sends = File.readlines(File.join(@root, 'muse', 'inbox'))
     assert_equal 1, sends.size
     assert_includes sends.first, 'status=todo from=watch'
     run_yk('watch')
-    assert_equal sends, File.readlines(File.join(@root, 'hc')).grep(/^send /)
+    assert_equal sends, File.readlines(File.join(@root, 'muse', 'inbox'))
   end
 
   def test_future_and_local_midnight_wake_boundary
@@ -159,7 +155,7 @@ class YarukotoWatchTest < Minitest::Test
       run_yk('watch', env: env)
       assert_equal original, text(id)
     end
-    refute File.exist?(File.join(@root, 'hc'))
+    refute File.exist?(File.join(@root, 'muse', 'inbox'))
     assert_includes File.read(File.join(@state, 'watch.log')), 'no tool_result'
     assert_includes File.read(File.join(@state, 'watch.log')), 'claude failed'
   end
@@ -176,7 +172,7 @@ class YarukotoWatchTest < Minitest::Test
     refute_includes out, other
     assert_equal before, [due, mail, other].map { |id| text(id) }
     assert_equal ['claude'], calls
-    refute File.exist?(File.join(@root, 'hc'))
+    refute File.exist?(File.join(@root, 'muse', 'inbox'))
     run_yk('watch')
     assert_equal before.last, text(other)
   end
@@ -208,7 +204,7 @@ class YarukotoWatchTest < Minitest::Test
     run_yk('watch')
     assert_equal 'doing', Yarukoto.parse(text(id)).first['status']
     refute_includes text(id), '寝かせ明け'
-    refute File.exist?(File.join(@root, 'hc'))
+    refute File.exist?(File.join(@root, 'muse', 'inbox'))
   end
 
   def test_watch_field_commands_and_yaml
@@ -230,14 +226,14 @@ class YarukotoWatchTest < Minitest::Test
     run_yk('watch')
     assert_equal ['gh'], calls
     ids.each { |id| refute_includes text(id), 'watch:' + ' widget' }
-    FileUtils.rm_f(File.join(@root, 'hc'))
+    FileUtils.rm_f(File.join(@root, 'muse', 'inbox'))
     github(count: 1)
     run_yk('watch', env: { 'CLAUDECODE' => '1' })
     ids.each do |id|
       assert_includes text(id), 'watch: widget#42 に alice がコメント（0→1）'
       assert_equal 'proposed', Yarukoto.parse(text(id)).first['status']
     end
-    assert_includes File.read(File.join(@root, 'hc')), 'send parent [yarukoto] note'
+    assert_includes File.read(File.join(@root, 'muse', 'inbox')), '[yarukoto] note'
     before = ids.map { |id| text(id) }
     run_yk('watch')
     assert_equal before, ids.map { |id| text(id) }
@@ -314,13 +310,13 @@ class YarukotoWatchTest < Minitest::Test
     refute File.exist?(File.join(@state, 'watch.json'))
     run_yk('watch')
     saved = state
-    FileUtils.rm_f(File.join(@root, 'hc'))
+    FileUtils.rm_f(File.join(@root, 'muse', 'inbox'))
     github(count: 3)
     out, = run_yk('watch', '--dry-run')
     assert_includes out, "#{id} widget#42"
     assert_equal saved, state
     assert_equal original, text(id)
-    refute File.exist?(File.join(@root, 'hc'))
+    refute File.exist?(File.join(@root, 'muse', 'inbox'))
   end
 
   def test_classification_and_plist

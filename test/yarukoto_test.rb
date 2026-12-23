@@ -10,26 +10,19 @@ require 'time'
 require 'json'
 require 'rbconfig'
 
-# Runs the yarukoto entry script against a temporary store and a fake hc.
+# Runs the yarukoto entry script against a temporary store. The parent's pane and
+# inbox are the real muse-task's, in a temporary state directory.
 class YarukotoTest < Minitest::Test
   SCRIPT = File.expand_path('../skills/yarukoto/scripts/yarukoto', __dir__)
 
   def setup
     @root = Dir.mktmpdir('yarukoto-')
     @store = File.join(@root, 'store')
-    @log = File.join(@root, 'hc.log')
+    @muse = File.join(@root, 'muse')
     bin = File.join(@root, 'bin')
     FileUtils.mkdir_p(bin)
-    File.write(File.join(bin, 'hc'), <<~SH)
-      #!/bin/bash
-      printf '%s\\0' "$@" >> "$FAKE_HC_LOG"; printf '\\n' >> "$FAKE_HC_LOG"
-      case "$1" in
-        ls) if [ -n "${FAKE_HC_LS:-}" ]; then printf '%s\\n' "$FAKE_HC_LS"; else echo '{"terminals":[]}'; fi ;;
-        get) if [ -n "${FAKE_HC_LABELS:-}" ]; then printf '{"labels":%s}\\n' "$FAKE_HC_LABELS"; else echo '{"labels":{}}'; fi ;;
-        send) [ -z "${FAKE_HC_SEND_FAIL:-}" ] || exit 1; echo '{}' ;;
-      esac
-    SH
-    FileUtils.chmod(0o755, File.join(bin, 'hc'))
+    FileUtils.mkdir_p(@muse)
+    File.write(File.join(@muse, 'parent'), "p1\n")
     File.write(File.join(bin, 'claude'), "#!/bin/sh\nexit 99\n")
     FileUtils.chmod(0o755, File.join(bin, 'claude'))
     @osa_log = File.join(@root, 'osa.log')
@@ -67,12 +60,12 @@ class YarukotoTest < Minitest::Test
     RUBY
     FileUtils.chmod(0o755, File.join(bin, 'osascript'))
     @env = {
-      'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'FAKE_HC_LOG' => @log,
+      'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'MUSE_TASK_STATE' => @muse,
       'FAKE_OSA_LOG' => @osa_log, 'FAKE_THINGS' => @things,
       'FAKE_OSA_SCRIPT' => File.join(@root, 'create.applescript'),
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
       'YARUKOTO_CLAUDE' => File.join(bin, 'claude'),
-      'CLAUDECODE' => nil, 'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac'
+      'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'VAULT_HOST' => 'test-mac'
     }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
   end
@@ -98,11 +91,11 @@ class YarukotoTest < Minitest::Test
   end
 
   def sends
-    File.exist?(@log) ? File.read(@log).split("\n").map { |l| l.split("\0") }.select { |a| a.first == 'send' } : []
+    path = File.join(@muse, 'inbox')
+    File.exist?(path) ? File.readlines(path, chomp: true) : []
   end
 
   AGENT = { 'CLAUDECODE' => '1' }.freeze
-  ONE_PARENT = { 'FAKE_HC_LS' => '{"terminals":[{"address":"p1"}]}' }.freeze
 
   def test_snooze_saves_replaces_and_clears_conditions
     id = add('Wait for results')
@@ -183,7 +176,7 @@ class YarukotoTest < Minitest::Test
   end
 
   SERVER = { 'VAULT_HOST' => 'Home Server' }.freeze
-  LABELLED = { 'HC_TERMINAL_ID' => 'p1', 'FAKE_HC_LABELS' => '{"oyakata.parent":"1"}' }.freeze
+  LABELLED = { 'REX_BLOCK' => 'p1' }.freeze
 
   def config
     YAML.safe_load(File.read(File.join(@store, 'yarukoto-config.md')).split(/^---$\n/, 3)[1])
@@ -253,11 +246,11 @@ class YarukotoTest < Minitest::Test
 
   def test_items_for_a_parent_on_another_machine_are_not_sent_to_this_one
     run_yk('parent', '--claim', '--area', 'personal', env: SERVER)
-    _, err, code = run_yk('add', 'Think about the talk', env: ONE_PARENT)
+    _, err, code = run_yk('add', 'Think about the talk')
     assert_equal 0, code
     assert_match(/personal parent runs on home-server/, err)
     assert_empty sends
-    add('--area', 'work', 'Fix invoices', env: ONE_PARENT)
+    add('--area', 'work', 'Fix invoices')
     assert_equal 1, sends.size, 'work has no parent yet, so the local one hears about it'
   end
 
@@ -286,11 +279,11 @@ class YarukotoTest < Minitest::Test
   end
 
   def test_only_the_labelled_parent_terminal_may_act_as_oyakata
-    _, err, code = run_yk('add', '--from', 'oyakata', 'x', env: AGENT.merge('HC_TERMINAL_ID' => 't5'))
+    _, err, code = run_yk('add', '--from', 'oyakata', 'x', env: AGENT.merge('REX_BLOCK' => 't5'))
     refute_equal 0, code
     assert_match(/only the oyakata parent/, err)
 
-    parent = AGENT.merge('HC_TERMINAL_ID' => 'p1', 'FAKE_HC_LABELS' => '{"oyakata.parent":"1"}').merge(ONE_PARENT)
+    parent = AGENT.merge(LABELLED)
     _, err, code = run_yk('add', '--from', 'oyakata', 'x', env: parent)
     refute_equal 0, code, 'a labelled terminal is not the parent until a machine is set'
     assert_match(/parent machine/, err)
@@ -303,22 +296,17 @@ class YarukotoTest < Minitest::Test
   end
 
   def test_the_parent_gets_one_line_without_the_item_text
-    id = add('--body', 'SECRET-BODY', 'SECRET-TITLE', env: ONE_PARENT)
-    assert_equal [['send', 'p1', "[yarukoto] new #{id} kind=task status=todo from=asonas"]], sends
-    run_yk('note', id, 'SECRET-NOTE', env: ONE_PARENT)
-    assert_equal ['send', 'p1', "[yarukoto] note #{id} kind=task status=todo from=asonas"], sends.last
-    refute_match(/SECRET/, File.read(@log))
+    id = add('--body', 'SECRET-BODY', 'SECRET-TITLE')
+    assert_equal ["[yarukoto] new #{id} kind=task status=todo from=asonas"], sends
+    run_yk('note', id, 'SECRET-NOTE')
+    assert_equal "[yarukoto] note #{id} kind=task status=todo from=asonas", sends.last
+    refute_match(/SECRET/, sends.join)
   end
 
   def test_items_are_kept_when_the_parent_cannot_be_notified
-    ['{"terminals":[]}', '{"terminals":[{"address":"p1"},{"address":"p2"}]}'].each do |ls|
-      out, _, code = run_yk('add', 'x', env: { 'FAKE_HC_LS' => ls })
-      assert_equal 0, code
-      assert File.exist?(File.join(@store, "#{out[/^id: (\S+)/, 1]}.md"))
-    end
-    out, err, code = run_yk('add', 'y', env: ONE_PARENT.merge('FAKE_HC_SEND_FAIL' => '1'))
+    out, err, code = run_yk('add', 'y', env: { 'YARUKOTO_MUSE_TASK' => '/nonexistent' })
     assert_equal 0, code
-    assert_match(/hc send failed/, err)
+    assert_match(/could not notify the parent/, err)
     assert File.exist?(File.join(@store, "#{out[/^id: (\S+)/, 1]}.md"))
   end
 

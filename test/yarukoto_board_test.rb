@@ -20,13 +20,11 @@ class YarukotoBoardTest < Minitest::Test
     @store = File.join(@root, 'store')
     bin = File.join(@root, 'bin')
     FileUtils.mkdir_p(bin)
-    File.write(File.join(bin, 'hc'), "#!/bin/sh\necho '{\"terminals\":[],\"labels\":{}}'\n")
-    FileUtils.chmod(0o755, File.join(bin, 'hc'))
     File.write(File.join(bin, 'claude'), "#!/bin/sh\nexit 99\n")
     FileUtils.chmod(0o755, File.join(bin, 'claude'))
     @env = { 'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'YARUKOTO_DIR' => @store,
              'YARUKOTO_STATE' => File.join(@root, 'state'), 'CLAUDECODE' => nil,
-             'HC_TERMINAL_ID' => nil, 'VAULT_HOST' => 'test-mac' }
+             'REX_BLOCK' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'VAULT_HOST' => 'test-mac' }
     @env['YARUKOTO_CLAUDE'] = File.join(bin, 'claude')
     ENV.each_key { |key| @env[key] = nil if key.start_with?('CODEX_') }
   end
@@ -323,9 +321,10 @@ class YarukotoBoardTest < Minitest::Test
 
   def test_launchd_environment_adds_as_asonas
     env = board_plist.fetch('EnvironmentVariables')
-    # The plist PATH reaches the real hc, which would notify the real oyakata; the fake hc comes first.
+    # Without its own state directory this would notify the real oyakata.
     env = env.merge('PATH' => "#{File.join(@root, 'bin')}:#{env.fetch('PATH')}", 'VAULT_HOST' => 'test-mac',
-                    'HOME' => Dir.home, 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'))
+                    'HOME' => Dir.home, 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
+                    'MUSE_TASK_STATE' => File.join(@root, 'muse'))
     start(env, unsetenv_others: true)
     item = post('/api/items', { title: 'ログイン後の作業' })
     assert_equal %w[asonas todo], stored(item['id']).values_at('from', 'status')

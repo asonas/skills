@@ -2,7 +2,7 @@
 
 # Keeps asonas's yarukoto items (tasks, habits, read-later) as one Markdown
 # file per item, with the details in YAML frontmatter, under <vault>/yarukoto.
-# Any caller may add items: asonas, Muse, other Herdr panes, agents and the
+# Any caller may add items: asonas, Muse, other Rex panes, agents and the
 # oyakata parent session. The rules that callers must not have to remember
 # (IDs, the schema, who may skip the proposal step, locking) live here.
 
@@ -37,7 +37,6 @@ module Yarukoto
   KEY_ORDER = %w[id kind area title status from owner terminal repo lead url watch wake cycle last_done due things_id created updated].freeze
   # yk-<date>-<time>-<machine>[-n]. Older items have no machine part.
   ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-[a-z0-9]+)*\z/
-  PARENT_LABEL = 'oyakata.parent=1'
   CONFIG_FILE = 'yarukoto-config.md'
   NOTES_HEADING = '## やりとり'
   NOTES_LINE = /^#{Regexp.escape(NOTES_HEADING)}[ \t]*\r?$/
@@ -93,25 +92,26 @@ module Yarukoto
     ENV['CLAUDECODE'] == '1' || ENV.keys.any? { |k| k.start_with?('CODEX_') }
   end
 
-  def hc(*args)
-    out, _err, status = Open3.capture3('hc', *args)
-    status.success? ? out : nil
-  rescue SystemCallError
+  # muse-task owns the Rex panes and the parent's inbox.
+  def muse_task(*args)
+    script = ENV['YARUKOTO_MUSE_TASK'].to_s
+    script = File.join(SKILL_DIR, '..', 'herdr-lead', 'scripts', 'muse-task') if script.empty?
+    out, err, status = Open3.capture3(script, *args)
+    raise Error, err.strip unless status.success?
+
+    out
+  rescue SystemCallError => e
+    raise Error, e.message
+  end
+
+  def parent_terminal
+    muse_task('parent').strip
+  rescue Error
     nil
   end
 
-  def terminal_labels(terminal)
-    out = hc('get', terminal, '--json')
-    return {} unless out
-
-    labels = JSON.parse(out)['labels']
-    labels.is_a?(Hash) ? labels : {}
-  rescue JSON::ParserError
-    {}
-  end
-
-  # Items reach every machine through Obsidian Sync, but locks and Herdr
-  # labels stay on one machine. Two parents would pick up the same task
+  # Items reach every machine through Obsidian Sync, but locks and the
+  # parent's pane stay on one machine. Two parents would pick up the same task
   # before Sync shows the other's claim, so each area's parent runs on one
   # machine, named in the store, and IDs carry the machine that created them.
   def host
@@ -171,8 +171,8 @@ module Yarukoto
   end
 
   def in_parent_terminal?
-    terminal = ENV['HC_TERMINAL_ID'].to_s
-    !terminal.empty? && !my_areas.empty? && terminal_labels(terminal)['oyakata.parent'] == '1'
+    terminal = ENV['REX_BLOCK'].to_s
+    !terminal.empty? && !my_areas.empty? && parent_terminal == terminal
   end
 
   # A parent touches only the items of its own areas.
@@ -187,7 +187,7 @@ module Yarukoto
   end
 
   # The source is the caller's own claim, except that agents are always
-  # recorded as agents, and only the terminal labelled as the parent, on the
+  # recorded as agents, and only the pane claimed as the parent, on the
   # parent machine, may say it is oyakata.
   def source(claimed)
     claimed = claimed&.strip
@@ -299,18 +299,11 @@ module Yarukoto
       return warn("yarukoto: the #{handling_area(data)} parent runs on #{elsewhere}; it picks this up on its next round")
     end
 
-    out = hc('ls', '--json', '--label', PARENT_LABEL)
-    return warn('yarukoto: warning: could not list the parent session; not notified') unless out
+    return if ENV['REX_BLOCK'] && parent_terminal == ENV['REX_BLOCK']
 
-    targets = JSON.parse(out).fetch('terminals', []).map { |t| t['address'] }.compact
-    return warn('yarukoto: no parent session is running; oyakata picks this up when it starts') if targets.empty?
-    return warn("yarukoto: warning: #{targets.size} parent sessions with #{PARENT_LABEL}; not notified") if targets.size > 1
-    return if targets.first == ENV['HC_TERMINAL_ID']
-
-    line = "[yarukoto] #{event} #{id} kind=#{data['kind']} status=#{data['status']} from=#{data['from']}"
-    warn('yarukoto: warning: hc send failed; not notified') unless hc('send', targets.first, line)
-  rescue JSON::ParserError
-    warn('yarukoto: warning: invalid hc ls response; not notified')
+    muse_task('tell', "[yarukoto] #{event} #{id} kind=#{data['kind']} status=#{data['status']} from=#{data['from']}")
+  rescue Error => e
+    warn "yarukoto: warning: could not notify the parent; oyakata picks this up on its next round: #{e.message}"
   end
 
   def compose_body(details, notes = "#{NOTES_HEADING}\n")
@@ -345,7 +338,7 @@ module Yarukoto
 
     from = source(opts[:from])
     body ||= opts[:body] == '-' ? $stdin.read : opts[:body].to_s
-    terminal = ENV['HC_TERMINAL_ID'].to_s
+    terminal = ENV['REX_BLOCK'].to_s
     data = {
       'kind' => opts[:kind], 'area' => opts[:area] || classify(opts[:repo]), 'title' => rest.first.strip,
       'status' => from == 'agent' ? 'proposed' : 'todo', 'from' => from,
@@ -1095,16 +1088,11 @@ module Yarukoto
   # muse-task rows by lead name. nil when the listing failed, so that callers
   # skip what depends on it instead of treating every lead as gone.
   def leads
-    script = ENV['YARUKOTO_MUSE_TASK'].to_s
-    script = File.join(SKILL_DIR, '..', 'herdr-lead', 'scripts', 'muse-task') if script.empty?
-    out, err, status = Open3.capture3(script, 'ls', '--json')
-    raise Error, err.strip unless status.success?
-
-    rows = JSON.parse(out)
+    rows = JSON.parse(muse_task('ls', '--json'))
     raise Error, 'unexpected listing' unless rows.is_a?(Array) && rows.all? { |r| r.is_a?(Hash) && r['name'].is_a?(String) }
 
     rows.to_h { |row| [row['name'], row] }
-  rescue Error, JSON::ParserError, SystemCallError => e
+  rescue Error, JSON::ParserError => e
     warn "yarukoto: warning: cannot list leads; skipping lead checks: #{e.message}"
     nil
   end
