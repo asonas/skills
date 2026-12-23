@@ -5,7 +5,7 @@ set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 script="$root/skills/herdr-lead/scripts/muse-task"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/muse-task-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/bin" "$tmp/repos/github.com/acme/widget"
@@ -15,10 +15,12 @@ printf '%s\0' "$@" >> "$FAKE_HC_LOG"; printf '\n' >> "$FAKE_HC_LOG"
 case "$1" in
     run) [ -z "${FAKE_HC_RUN_FAIL:-}" ] || { echo '{"error":{}}'; exit 1; }
          echo '{"address":"t9","name":"x"}' ;;
-    get) if [ "${FAKE_HC_RESULT_BODY+x}" = x ]; then
+    get) [ -z "${FAKE_HC_GET_FAIL:-}" ] || exit 1
+         if [ "${FAKE_HC_RESULT_BODY+x}" = x ]; then
              printf '%s\n' "$FAKE_HC_RESULT_BODY" > "$MUSE_TASK_STATE/$2/result.md"
          fi
-         if [ -n "${FAKE_HC_STARTING:-}" ]; then echo '{"state":"live","status":null}'
+         if [ -n "${FAKE_HC_EXITED:-}" ]; then echo '{"state":"exited"}'
+         elif [ -n "${FAKE_HC_STARTING:-}" ]; then echo '{"state":"live","status":null}'
          else echo '{"state":"live","status":{"state":"idle"}}'; fi ;;
     wait) echo "{\"reason\":\"${FAKE_HC_WAIT_REASON:-timeout}\"}" ;;
     read) echo "${FAKE_HC_SCREEN:-screen line}" ;;
@@ -69,7 +71,8 @@ command rm "$tmp/state/$name/result.md"
 echo "status: done" > "$tmp/state/$name/result.md"
 "$script" wait "$name" | grep -q "still working" || fail "timeout not reported"
 "$script" say "$name" "Use option B" | grep -q "sent to $name" || fail "say"
-tail -1 "$tmp/hc.log" | tr '\0' ' ' | grep -q "send $name Use option B" || fail "say did not reach hc send"
+tail -1 "$tmp/hc.log" | tr '\0' ' ' | grep -qF "send $name [muse-task] say: Use option B" \
+    || fail "say did not reach hc send with its prefix"
 
 if "$script" start nowhere "x" 2> /dev/null; then fail "unknown repo accepted"; fi
 if "$script" result lead-unknown 2> /dev/null; then fail "unknown task accepted"; fi
@@ -215,4 +218,60 @@ fi
 if "$script" notify "$name" extra 2> /dev/null; then fail "notify accepted extra argument"; else
     [ "$?" = 2 ] || fail "notify extra argument exit code"
 fi
+
+# A lead reports what it is doing, and ls --json exposes it.
+export MUSE_TASK_STATE="$tmp/report-state"
+[ "$("$script" ls --json)" = "[]" ] || fail "ls --json without tasks"
+task="$("$script" start widget "x" | sed -n 's/^name: //p')"
+row() { "$script" ls --json | jq -e --arg name "$task" ".[0] | $1" > /dev/null; }
+row '.name == $name and .state == "idle" and .result == "no-result" and .taken == false
+     and .doing == null and .needs == null and .updated_at == null' || fail "ls --json before a report"
+"$script" report "$task" --doing $'reading the code\nand the tests' > /dev/null || fail "report"
+row '.doing == "reading the code and the tests" and .needs == ""
+     and (.updated_at | fromdateiso8601) > 0' || fail "report without needs"
+"$script" report "$task" --doing "waiting" --needs "asonas: pick A or B" > /dev/null
+row '.doing == "waiting" and .needs == "asonas: pick A or B"' || fail "report with needs"
+if "$script" report "$task" --doing "   " 2> /dev/null; then fail "blank doing accepted"; fi
+if "$script" report "$task" --needs "asonas: x" 2> /dev/null; then fail "report without doing accepted"; fi
+row '.doing == "waiting"' || fail "rejected report changed the status"
+for broken in '{broken' '' '[1]'; do
+    printf '%s' "$broken" > "$MUSE_TASK_STATE/$task/status.json"
+    row '.name == $name and .doing == null and .updated_at == null' || fail "corrupt status: $broken"
+done
+
+# Only a "gone" that hc itself answered may reach readers of the listing.
+FAKE_HC_GET_FAIL=1 row '.state == "gone"' || fail "missing terminal"
+if FAKE_HC_GET_FAIL=1 FAKE_HC_LS_FAIL=1 "$script" ls --json > /dev/null 2>&1; then
+    fail "unreachable hc listed every lead as gone"
+fi
+
+# A lead asonas is talking to directly is left alone until released.
+dialog_env() { FAKE_HC_SCREEN="$dialog" "$@"; }
+[ "$("$script" ls | cut -f5)" = - ] || fail "ls column before take"
+"$script" take "$task" > /dev/null || fail "take"
+"$script" take "$task" > /dev/null || fail "second take"
+[ "$("$script" ls | cut -f5)" = taken ] || fail "ls column after take"
+row '.taken == true' || fail "ls --json taken"
+before="$(send_count)"
+log_before="$(wc -l < "$tmp/hc.log")"
+for command in "say $task answer" "trust $task" "close $task"; do
+    # shellcheck disable=SC2086
+    if dialog_env "$script" $command 2> "$tmp/warning"; then fail "taken lead accepted $command"; fi
+    grep -qF "muse-task release $task" "$tmp/warning" || fail "no release hint for $command"
+done
+"$script" notify "$task" > "$tmp/out" || fail "notify of a taken lead failed"
+grep -q "taken" "$tmp/out" || fail "notify did not say the lead is taken"
+if FAKE_HC_GET_FAIL=1 FAKE_HC_LS_FAIL=1 "$script" close "$task" 2> /dev/null; then
+    fail "closed a taken lead while hc was unreachable"
+fi
+[ "$(send_count)" = "$before" ] || fail "sent to or about a taken lead"
+if tail -n "+$((log_before + 1))" "$tmp/hc.log" | tr '\0' '\t' | grep -Eq '^(keys|kill|rm)[[:space:]]'; then
+    fail "touched the terminal of a taken lead"
+fi
+FAKE_HC_EXITED=1 "$script" close "$task" > /dev/null || fail "close of an exited taken lead"
+FAKE_HC_GET_FAIL=1 "$script" close "$task" > /dev/null || fail "close of a gone taken lead"
+"$script" release "$task" > /dev/null || fail "release"
+"$script" release "$task" > /dev/null || fail "second release"
+"$script" say "$task" "Use option C" > /dev/null || fail "say after release"
+[ "$(send_count)" = "$((before + 1))" ] || fail "say after release did not send"
 echo ok
