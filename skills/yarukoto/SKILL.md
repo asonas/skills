@@ -58,6 +58,14 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 `--note` は何を待つかの補足で、単独では寝かせられない。再度 `snooze` すると条件と寝かせた時刻を置き換える。
 手で起こす時は `yarukoto set <id> status=todo`。寝かせ中は一覧の最後に並び、things-syncの対象から外れる（既存のthings_idは残る）。
 
+## 食い違いと返事待ち
+
+どちらも、このマシンが受け持つ area を対象にする。
+
+- `yarukoto flags`: リードのいない `doing`、答えが届いた `waiting`、長く動きのない項目、重複など、記録と実際の食い違いを出す。項目は変えない。
+- `yarukoto asks`: asonas の返事を待つ質問を番号付きで出す。番号は答えが届くまで変わらず、マシンごとに付く。
+  `waiting` の質問は親方の最後のやりとりから取るので、質問は親方のやりとりの 1 行目に書く。
+
 ## ボード
 
 `yarukoto board [--port N]` でローカルのカンバンを起動する（既定は4848、0は空きポート）。

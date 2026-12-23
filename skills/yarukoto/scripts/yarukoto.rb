@@ -42,6 +42,13 @@ module Yarukoto
   NOTES_HEADING = '## やりとり'
   NOTES_LINE = /^#{Regexp.escape(NOTES_HEADING)}[ \t]*\r?$/
   SKILL_DIR = File.expand_path('..', __dir__)
+  # Entries by these sources ask or answer. agent, herdr and watch entries are
+  # reports, so they do not change whose turn it is.
+  SPOKEN_ENTRY = /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (asonas|muse|oyakata): (.*)$/
+  ANSWERERS = %w[asonas muse].freeze
+  GONE_STATES = %w[unlisted exited gone].freeze
+  LEAD_STALE_AFTER = 2 * 60 * 60
+  WAITING_STALE_AFTER = 3 * 24 * 60 * 60
 
   class Error < StandardError; end
 
@@ -135,6 +142,15 @@ module Yarukoto
     parent_hosts.select { |_, name| name == host }.keys
   end
 
+  # --area only ever narrows what this machine runs.
+  def areas_for(area)
+    area ? my_areas & [area] : my_areas
+  end
+
+  def current_time
+    ENV['YARUKOTO_NOW'] ? Time.iso8601(ENV['YARUKOTO_NOW']) : Time.now
+  end
+
   def area_of(data)
     AREAS.include?(data['area']) ? data['area'] : UNSORTED
   end
@@ -220,6 +236,17 @@ module Yarukoto
       end
     end
     [values, body.to_s]
+  end
+
+  # Every readable item as [id, data, body]. A broken file is skipped so that
+  # it does not hide the others.
+  def read_items
+    Dir.glob(File.join(store_dir, 'yk-*.md')).sort.filter_map do |path|
+      [File.basename(path, '.md'), *parse(File.read(path))]
+    rescue Error, Psych::Exception
+      warn "yarukoto: warning: skipped unreadable item #{File.basename(path)}"
+      nil
+    end
   end
 
   def render(data, body)
@@ -352,14 +379,7 @@ module Yarukoto
       o.on('--all', 'Include finished items') { opts[:all] = true }
       o.on('--json') { opts[:json] = true }
     end.parse!(argv)
-    dir = store_dir
-    items = Dir.glob(File.join(dir, 'yk-*.md')).sort.filter_map do |path|
-      data, = parse(File.read(path))
-      data.merge('state' => effective_status(data), 'area' => area_of(data))
-    rescue Error, Psych::Exception
-      warn "yarukoto: warning: skipped unreadable item #{File.basename(path)}"
-      nil
-    end
+    items = read_items.map { |_, data, _| data.merge('state' => effective_status(data), 'area' => area_of(data)) }
     items.select! { |d| d['kind'] == opts[:kind] } if opts[:kind]
     items.select! { |d| opts[:area].include?(d['area']) } if opts[:area]
     if opts[:status]
@@ -623,7 +643,7 @@ module Yarukoto
     end.parse(argv)
     raise Error, 'things-sync takes only --dry-run and --area' unless rest.empty?
 
-    areas = area ? my_areas & [area] : my_areas
+    areas = areas_for(area)
     raise Error, 'this machine runs no area requested for things-sync' if areas.empty?
 
     FileUtils.mkdir_p(state_dir)
@@ -962,10 +982,10 @@ module Yarukoto
     end
     raise Error, 'watch takes only options' unless rest.empty?
 
-    areas = opts[:area] ? my_areas & [opts[:area]] : my_areas
+    areas = areas_for(opts[:area])
     return puts('yarukoto watch: no areas on this machine') if areas.empty?
 
-    time = ENV['YARUKOTO_NOW'] ? Time.iso8601(ENV['YARUKOTO_NOW']) : Time.now
+    time = current_time
     return puts('yarukoto watch: outside working hours') unless opts[:anytime] || ((1..5).cover?(time.wday) && (540..1200).cover?(time.hour * 60 + time.min))
 
     FileUtils.mkdir_p(state_dir)
@@ -1053,6 +1073,208 @@ module Yarukoto
     XML
   end
 
+  # flags and asks take the same options and cover the same items.
+  def report_options(argv, command)
+    area = nil
+    json = false
+    rest = OptionParser.new do |o|
+      o.on('--area AREA') { |v| area = v }
+      o.on('--json') { json = true }
+    end.parse(argv)
+    raise Error, "#{command} takes only --area and --json" unless rest.empty?
+
+    areas = areas_for(area)
+    warn "yarukoto #{command}: no areas on this machine" if areas.empty?
+    [areas, json]
+  end
+
+  def scoped_items(areas)
+    read_items.sort_by(&:first).select { |_, data, _| areas.include?(handling_area(data)) }
+  end
+
+  # muse-task rows by lead name. nil when the listing failed, so that callers
+  # skip what depends on it instead of treating every lead as gone.
+  def leads
+    script = ENV['YARUKOTO_MUSE_TASK'].to_s
+    script = File.join(SKILL_DIR, '..', 'herdr-lead', 'scripts', 'muse-task') if script.empty?
+    out, err, status = Open3.capture3(script, 'ls', '--json')
+    raise Error, err.strip unless status.success?
+
+    rows = JSON.parse(out)
+    raise Error, 'unexpected listing' unless rows.is_a?(Array) && rows.all? { |r| r.is_a?(Hash) && r['name'].is_a?(String) }
+
+    rows.to_h { |row| [row['name'], row] }
+  rescue Error, JSON::ParserError, SystemCallError => e
+    warn "yarukoto: warning: cannot list leads; skipping lead checks: #{e.message}"
+    nil
+  end
+
+  # [source, first line] of the latest entry that asks or answers.
+  def last_spoken(body)
+    body.split(NOTES_LINE, 2)[1].to_s.scan(SPOKEN_ENTRY).last || [nil, '']
+  end
+
+  # A doing or waiting task oyakata answers for, seen next to its lead. state
+  # is nil when there is no lead or the listing failed.
+  FlagTask = Struct.new(:data, :lead_name, :lead, :state, :speaker, :time) do
+    def older?(stamp, age)
+      time - Time.parse(stamp.to_s) > age
+    rescue ArgumentError
+      false
+    end
+
+    def taken?
+      lead && lead['taken']
+    end
+
+    def lead_summary
+      "lead #{lead_name} is #{state}#{", result #{lead['result']}" if lead}"
+    end
+  end
+
+  # status => flag => detail, or nil when the task is fine.
+  FLAG_CHECKS = {
+    'doing' => {
+      'no-lead' => ->(t) { 'no lead is recorded' if t.lead_name.empty? },
+      'lead-gone' => ->(t) { t.lead_summary if GONE_STATES.include?(t.state) },
+      # Catches a lead whose finish notice never arrived.
+      'lead-stopped' => lambda do |t|
+        t.lead_summary if t.state && !t.taken? && !(GONE_STATES + %w[working starting]).include?(t.state)
+      end,
+      'lead-stale' => lambda do |t|
+        next unless %w[working starting].include?(t.state) && !t.taken?
+
+        reported = t.lead['updated_at']
+        next unless t.older?(reported || t.lead['started'], LEAD_STALE_AFTER)
+
+        "lead #{t.lead_name} #{reported ? "last reported #{reported}" : "has not reported since #{t.lead['started']}"}"
+      end
+    },
+    'waiting' => {
+      'answered' => ->(t) { "#{t.speaker} replied" if ANSWERERS.include?(t.speaker) },
+      'waiting-stale' => lambda do |t|
+        next if ANSWERERS.include?(t.speaker) || !t.older?(t.data['updated'], WAITING_STALE_AFTER)
+
+        "waiting since #{t.data['updated']}"
+      end
+    }
+  }.freeze
+
+  def title_key(title)
+    title.to_s.gsub(/（[^（）]*）|\([^()]*\)/, '').gsub(/[[:space:]\p{P}]/, '')
+  end
+
+  # id => which earlier open item it repeats. items must be in ID order.
+  def duplicates(items)
+    first = {}
+    items.each_with_object({}) do |(id, data, _), found|
+      next if data['kind'] == 'habit' || %w[done dropped].include?(data['status'])
+
+      keys = [['title', title_key(data['title'])], ['url', data['url'].to_s.strip]].reject { |_, value| value.empty? }
+      same = keys.find { |key| first.key?(key) }
+      found[id] = "same #{same.first} as #{first[same]}" if same
+      keys.each { |key| first[key] ||= id }
+    end
+  end
+
+  def tsv(fields)
+    fields.map { |field| field.to_s.gsub(/[\t\r\n]+/, ' ') }.join("\t")
+  end
+
+  def flags(argv)
+    areas, json = report_options(argv, 'flags')
+    rows = areas.empty? ? [] : flag_rows(scoped_items(areas))
+    return puts(JSON.pretty_generate(rows)) if json
+
+    rows.each { |row| puts tsv(row.values) }
+  end
+
+  def flag_rows(items)
+    known = leads
+    time = current_time
+    repeated = duplicates(items)
+    items.flat_map do |id, data, body|
+      found = []
+      if data['kind'] == 'task' && data['owner'] != 'asonas' && (checks = FLAG_CHECKS[data['status']])
+        name = data['lead'].to_s
+        lead = known && known[name]
+        state = lead ? lead['state'] : ('unlisted' if known && !name.empty?)
+        task = FlagTask.new(data, name, lead, state, last_spoken(body).first, time)
+        found = checks.filter_map { |flag, check| (detail = check.call(task)) && [flag, detail] }
+      end
+      found << ['duplicate', repeated[id]] if repeated[id]
+      found.map { |flag, detail| { 'flag' => flag, 'id' => id, 'title' => data['title'], 'detail' => detail } }
+    end
+  end
+
+  # [question, lead name] when the item needs asonas's answer, else nil.
+  def open_question(data, body, known)
+    return if data['kind'] != 'task' || data['owner'] == 'asonas'
+
+    case data['status']
+    when 'waiting'
+      speaker, text = last_spoken(body)
+      [text.strip, nil] unless ANSWERERS.include?(speaker)
+    when 'doing'
+      needs = known&.dig(data['lead'].to_s, 'needs').to_s
+      [needs.delete_prefix('asonas:').strip, data['lead']] if needs.start_with?('asonas:')
+    end
+  end
+
+  # Keeps each open question's number in asks.json. An ID in held keeps the
+  # number it already has even though it is not listed this time. A number is
+  # not used again until every question is answered, because a late answer to
+  # it would reach the wrong item.
+  def ask_numbers(ids, held)
+    path = File.join(state_dir, 'asks.json')
+    begin
+      saved = File.exist?(path) ? JSON.parse(File.read(path)) : { 'last' => 0, 'numbers' => {} }
+      last, numbers = saved.values_at('last', 'numbers') if saved.is_a?(Hash)
+      raise JSON::ParserError unless numbers.is_a?(Hash) && [last, *numbers.values].all?(Integer)
+    rescue JSON::ParserError
+      warn 'yarukoto: warning: asks.json is corrupt; numbering starts over'
+      last = 0
+      numbers = {}
+    end
+    numbers.select! { |id, _| ids.include?(id) || held.include?(id) }
+    last = 0 if numbers.empty?
+    ids.each { |id| numbers[id] ||= (last += 1) }
+    tmp = "#{path}.#{Process.pid}.tmp"
+    File.write(tmp, JSON.generate('last' => last, 'numbers' => numbers))
+    File.rename(tmp, path)
+    numbers
+  end
+
+  def asks(argv)
+    areas, json = report_options(argv, 'asks')
+    rows = []
+    proposals = 0
+    unless areas.empty?
+      known = leads
+      locked do
+        # Number across every area of this machine, so that a run narrowed by
+        # --area cannot drop or renumber the others.
+        items = scoped_items(my_areas)
+        open = items.filter_map do |id, data, body|
+          question, lead = open_question(data, body, known)
+          [id, data, question, lead] if question
+        end
+        held = known ? [] : items.filter_map { |id, data, _| id if data['status'] == 'doing' }
+        numbers = ask_numbers(open.map(&:first), held)
+        rows = open.filter_map do |id, data, question, lead|
+          next unless areas.include?(handling_area(data))
+
+          { 'number' => numbers[id], 'id' => id, 'title' => data['title'], 'question' => question, 'lead' => lead }
+        end.sort_by { |row| row['number'] }
+        proposals = items.count { |_, data, _| data['status'] == 'proposed' && areas.include?(handling_area(data)) }
+      end
+    end
+    return puts(JSON.pretty_generate('asks' => rows, 'proposals' => proposals)) if json
+
+    rows.each { |row| puts tsv(row.values_at('number', 'id', 'title', 'question') + [row['lead']].compact) }
+    puts "proposals: #{proposals}" if proposals.positive?
+  end
+
   USAGE = <<~TEXT
     Usage:
       yarukoto add [--kind task|habit|read-later] [--area work|personal] [--from SOURCE]
@@ -1069,8 +1291,17 @@ module Yarukoto
       yarukoto watch [--dry-run] [--area A] [--anytime]  check external changes on weekdays 9:00–20:00
       yarukoto watch --add <id> <url>...  append unique http(s) URLs to the watch YAML list
       yarukoto watch --plist             print launchd configuration; see SKILL.md for installation
+      yarukoto flags [--area A] [--json]  list stalled or inconsistent items; prints nothing when clean
+      yarukoto asks [--area A] [--json]   list the questions waiting for asonas's answer
       yarukoto board [--port N]          open a local kanban server (default: 4848)
       yarukoto board --plist   print launchd configuration; see SKILL.md for installation
+
+    flags and asks cover the items of this machine's areas and are tab-separated.
+    flags: flag, id, title, detail. Flags are no-lead, lead-gone, lead-stopped,
+    lead-stale, answered, waiting-stale and duplicate.
+    asks: number, id, title, question, lead (only for a lead's question), then
+    "proposals: K" when items are proposed. A number stays with its item while the
+    question is open.
 
     watch stores URLs as a YAML list, separately from url; set ID watch=u1,u2 replaces it, watch= removes it.
     snooze waits for at (YYYY-MM-DD or ISO 8601), mail, calendar or slack; conditions are OR.
@@ -1109,6 +1340,8 @@ module Yarukoto
     when 'parent' then parent(rest)
     when 'things-sync' then things_sync(rest)
     when 'watch' then watch(rest)
+    when 'flags' then flags(rest)
+    when 'asks' then asks(rest)
     when 'board'
       require_relative 'yarukoto_board'
       Board.run(rest)
