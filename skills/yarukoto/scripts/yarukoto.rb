@@ -1257,6 +1257,28 @@ module Yarukoto
     end
   end
 
+  def lead_question_task?(data)
+    data['kind'] == 'task' && data['owner'] != 'asonas' &&
+      data['status'] == 'doing' && !data['lead'].to_s.empty?
+  end
+
+  def open_question_unknown(data, known, areas)
+    return unless lead_question_task?(data)
+
+    return 'elsewhere' unless areas.include?(handling_area(data))
+
+    'listing' if known.nil?
+  end
+
+  def read_ask_numbers
+    path = File.join(state_dir, 'asks.json')
+    saved = File.exist?(path) ? JSON.parse(File.read(path)) : { 'last' => 0, 'numbers' => {} }
+    last, numbers = saved.values_at('last', 'numbers') if saved.is_a?(Hash)
+    raise JSON::ParserError unless numbers.is_a?(Hash) && [last, *numbers.values].all?(Integer)
+
+    [last, numbers]
+  end
+
   # Keeps each open question's number in asks.json. An ID in held keeps the
   # number it already has even though it is not listed this time. A number is
   # not used again until every question is answered, because a late answer to
@@ -1264,9 +1286,7 @@ module Yarukoto
   def ask_numbers(ids, held)
     path = File.join(state_dir, 'asks.json')
     begin
-      saved = File.exist?(path) ? JSON.parse(File.read(path)) : { 'last' => 0, 'numbers' => {} }
-      last, numbers = saved.values_at('last', 'numbers') if saved.is_a?(Hash)
-      raise JSON::ParserError unless numbers.is_a?(Hash) && [last, *numbers.values].all?(Integer)
+      last, numbers = read_ask_numbers
     rescue JSON::ParserError
       warn 'yarukoto: warning: asks.json is corrupt; numbering starts over'
       last = 0

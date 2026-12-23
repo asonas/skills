@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const labels = { doing: 'やってる', waiting: '待ち', todo: 'やる', proposed: '提案',
+const labels = { asks: 'あなたの判断待ち', doing: 'やってる', waiting: '待ち', todo: 'やる', proposed: '提案',
   habit: '習慣', 'read-later': 'あとで読む', snoozed: '寝かせ中', done: '完了', dropped: '取り消し' };
 const areas = { all: 'すべて', work: '仕事', personal: '個人', unsorted: '未分類' };
 // Left to right in the order a task moves: proposed, accepted, started, then waiting on someone.
@@ -145,8 +145,9 @@ async function changeStatus(item, next, controls) {
   try {
     const done = next === 'done';
     await api(itemPath(item) + (done ? '/done' : '/status'), done ? {} : { status: next });
-    notify(done ? '完了を記録しました' : '「' + labels[next] + '」に移動しました');
+    if (next !== 'waiting') notify(done ? '完了を記録しました' : '「' + labels[next] + '」に移動しました');
     await reload();
+    if (next === 'waiting') notify(askMoved(item.id) ? askMessage : '「待ち」に移動しました');
   } catch (error) {
     statusErrors.set(item.id, { status: item.status, message: error.message });
     render();
@@ -214,6 +215,10 @@ function link(value) {
   return node;
 }
 
+const inAsks = item => item.kind === 'task' && ['waiting', 'doing'].includes(item.status) && item.ask != null;
+const askMoved = id => inAsks(snapshot.items.find(item => item.id === id) || {});
+const askMessage = '返事の記録がまだないので「あなたの判断待ち」に出ます';
+
 function card(item) {
   const node = el('article', null, 'card');
   node.dataset.id = item.id;
@@ -222,6 +227,7 @@ function card(item) {
   tag.dataset.area = item.area;
   tag.append(icon(item.area), areas[item.area]);
   top.append(tag);
+  if (inAsks(item) && item.status === 'doing') top.append(el('span', 'やってる', 'ask-status'));
   if (item.kind === 'habit') top.append(item.cycle === 'weekly' ? '毎週' : '毎日');
   if (item.kind === 'read-later' && item.status === 'snoozed') top.append(labels[item.kind]);
   else if (item.kind !== 'task' && item.status !== 'todo' && !closed.includes(item.status)) top.append(labels[item.status]);
@@ -234,6 +240,19 @@ function card(item) {
   title.title = item.id;
   title.addEventListener('click', () => openEdit(item));
   node.append(top, title);
+  if (inAsks(item)) {
+    const question = el('p', null, 'ask-question');
+    question.title = item.ask.question;
+    if (item.ask.number != null) {
+      const number = el('span', item.ask.number, 'count');
+      number.setAttribute('aria-label', '番号 ' + item.ask.number);
+      question.append(number, ' ');
+    }
+    question.append(item.ask.question || '質問が書かれていません');
+    node.append(question);
+  }
+  if (item.ask_unknown) node.append(el('p', item.ask_unknown === 'listing' ?
+    'リードの質問を確認できません' : 'リードの質問は別のマシンで確認できます', 'wake'));
   if (item.summary) node.append(el('p', item.summary, 'summary'));
   if (item.status === 'snoozed' && item.wake) {
     const { at, mail, calendar, slack, note } = item.wake;
@@ -278,15 +297,15 @@ function card(item) {
   return node;
 }
 
-function band(key, items) {
-  const section = el('section', null, tasks.includes(key) ? 'band' : 'band list');
+function band(key, items, unknown = 0) {
+  const section = el('section', null, tasks.includes(key) || key === 'asks' ? 'band' : 'band list');
   section.dataset.band = key;
   const header = el('div', null, 'band-top');
   const heading = el('h2');
   heading.append(icon(key), labels[key], el('span', items.length, 'count'));
   header.append(heading);
   const add = () => openAdd(key);
-  const canAdd = !closed.includes(key) && key !== 'snoozed';
+  const canAdd = !closed.includes(key) && key !== 'snoozed' && key !== 'asks';
   if (canAdd && items.length) header.append(button('add', labels[key] + 'に追加', add));
   section.append(header);
   if (!items.length && canAdd) {
@@ -294,12 +313,18 @@ function band(key, items) {
     placeholder.append('追加');
     section.append(placeholder);
   } else if (!items.length) {
-    section.append(el('p', 'まだありません', 'empty'));
+    section.append(el('p', key === 'asks' ? '判断待ちはありません' +
+      (unknown ? '（確認できないリードが ' + unknown + ' 件）' : '') : 'まだありません', 'empty'));
   }
   for (const item of items) section.append(card(item));
-  if (tasks.includes(key) || closed.includes(key)) {
+  if (key === 'asks' && items.length && unknown) section.append(el('p', '確認できないリードが ' + unknown + ' 件あります', 'wake'));
+  if (key === 'asks' || tasks.includes(key) || closed.includes(key)) {
     const accepts = () => dragging && dragging.item.status !== key;
     section.addEventListener('dragover', event => {
+      if (dragging && (key === 'asks' || (inAsks(dragging.item) && dragging.item.status === key))) {
+        event.preventDefault();
+        return;
+      }
       if (!accepts()) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
@@ -309,6 +334,12 @@ function band(key, items) {
       if (!section.contains(event.relatedTarget)) section.classList.remove('drop-target');
     });
     section.addEventListener('drop', event => {
+      if (dragging && (key === 'asks' || (inAsks(dragging.item) && dragging.item.status === key))) {
+        event.preventDefault();
+        if (key !== 'asks') notify('返事が記録されるまで「あなたの判断待ち」に出ます');
+        else if (!inAsks(dragging.item)) notify('この欄は自動で決まります。ドラッグでは入れられません');
+        return;
+      }
       if (!accepts()) return;
       event.preventDefault();
       section.classList.remove('drop-target');
@@ -327,19 +358,21 @@ function render() {
     filter.setAttribute('aria-pressed', String(filter.dataset.area === area));
   }
   const query = $('query').value.trim().toLocaleLowerCase();
-  const keys = [...tasks, 'habit', 'read-later', 'snoozed'];
+  let unknown = 0;
+  const keys = [...(snapshot.items.every(item => Object.hasOwn(item, 'ask')) ? ['asks'] : []), ...tasks, 'habit', 'read-later', 'snoozed'];
   if ($('closed').checked) keys.push(...closed);
   const groups = new Map(keys.map(key => [key, []]));
   for (const item of items) {
     if (area !== 'all' && item.area !== area) continue;
-    if (query && ![item.title, item.summary, item.repo, item.url, ...item.watch]
+    if (query && ![item.ask?.question, item.title, item.summary, item.repo, item.url, ...item.watch]
       .some(text => text && String(text).toLocaleLowerCase().includes(query))) continue;
-    const key = closed.includes(item.status) || item.status === 'snoozed' || item.kind === 'task' ? item.status : item.kind;
+    if (item.ask_unknown) unknown++;
+    const key = inAsks(item) ? 'asks' : closed.includes(item.status) || item.status === 'snoozed' || item.kind === 'task' ? item.status : item.kind;
     groups.get(key)?.push(item);
   }
   const board = document.createDocumentFragment();
   for (const [key, rows] of groups) {
-    if (!query || rows.length) board.append(band(key, rows));
+    if (!query || rows.length || (key === 'asks' && unknown)) board.append(band(key, rows, unknown));
   }
   if (!board.childElementCount) board.append(el('p', '一致するやることはありません', 'empty'));
   $('board').replaceChildren(board);
@@ -671,9 +704,11 @@ $('form').addEventListener('submit', async event => {
     }
   }
   setSaving(true);
+  let savedId;
   $('form-error').textContent = '';
   try {
-    await api(editing ? itemPath(editing) : '/api/items', data);
+    const saved = await api(editing ? itemPath(editing) : '/api/items', data);
+    savedId = saved.id;
   } catch (error) {
     $('form-error').textContent = error.message;
     $('refresh').hidden = error.status !== 409;
@@ -684,6 +719,7 @@ $('form').addEventListener('submit', async event => {
   closeEditor();
   notify(editing ? '変更を保存しました' : '追加しました');
   await reload();
+  if (data.status === 'waiting' && askMoved(savedId)) notify(askMessage);
 });
 
 $('kind').addEventListener('change', updateKind);

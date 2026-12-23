@@ -16,6 +16,7 @@ module Yarukoto
     MAX_PENDING = 16
     MAX_WORKERS = 8
     WRITE_LOCK = Mutex.new
+    LEADS_LOCK = Mutex.new
     class Conflict < Yarukoto::Error; end
 
     module_function
@@ -29,7 +30,7 @@ module Yarukoto
       )
     end
 
-    # The list stays small. Only the editor needs the full request, never the conversation.
+    # Only the editor needs the full request; the list exposes one open question line.
     def detail(data, body)
       request = body.partition(Yarukoto::NOTES_LINE).first.sub(/\A\n/, '').sub(/\n\n?\z/, '')
       row = item(data, body).merge('body' => request)
@@ -39,11 +40,66 @@ module Yarukoto
     end
 
     def items
-      Dir.glob(File.join(Yarukoto.store_dir, 'yk-*.md')).sort.filter_map do |path|
-        item(*Yarukoto.parse(File.read(path)))
+      rows = Dir.glob(File.join(Yarukoto.store_dir, 'yk-*.md')).sort.filter_map do |path|
+        data, body = Yarukoto.parse(File.read(path))
+        data['id'] = File.basename(path, '.md')
+        [data, body]
       rescue Yarukoto::Error, Psych::Exception, SystemCallError
         warn "yarukoto: warning: skipped unreadable item #{File.basename(path)}"
         nil
+      end
+      local = begin
+        Yarukoto.my_areas
+      rescue Yarukoto::Error, Psych::Exception, SystemCallError
+        []
+      end
+      known = cached_leads if rows.any? { |data, _| local.include?(Yarukoto.handling_area(data)) &&
+        Yarukoto.lead_question_task?(data) }
+      numbers = begin
+        Yarukoto.read_ask_numbers.last
+      rescue JSON::ParserError, SystemCallError
+        {}
+      end
+      rows.map do |data, body|
+        here = local.include?(Yarukoto.handling_area(data))
+        question = Yarukoto.open_question(data, body, here ? known : nil)
+        row = item(data, body).merge('ask' => question && {
+          'question' => question[0], 'lead' => question[1],
+          'number' => here ? numbers[data['id']] : nil
+        })
+        unknown = Yarukoto.open_question_unknown(data, known, local)
+        row['ask_unknown'] = unknown if unknown
+        row
+      end
+    end
+
+    def cached_leads
+      LEADS_LOCK.synchronize do
+        age = @leads_at ? Process.clock_gettime(Process::CLOCK_MONOTONIC) - @leads_at : Float::INFINITY
+        if age > 15 && !@leads_thread
+          @leads_thread = Thread.new do
+            value = begin
+              Yarukoto.leads
+            rescue StandardError
+              nil
+            end
+            LEADS_LOCK.synchronize do
+              @leads_value = value
+              @leads_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              @leads_thread = nil
+              @leads_ready.broadcast
+            end
+          end
+        end
+        @leads_ready ||= ConditionVariable.new
+        if age > 90
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
+          while @leads_thread && (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) > 0
+            @leads_ready.wait(LEADS_LOCK, remaining)
+          end
+          return nil if @leads_thread
+        end
+        @leads_value
       end
     end
 

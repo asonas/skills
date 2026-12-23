@@ -89,6 +89,20 @@ kbd { font: 12px/18px system-ui; background: var(--surface); border: 1px solid v
 /* Four task states above the wider habit and reading lists. */
 main { padding-block: 24px 56px; }
 #board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 30px 20px; }
+.band[data-band=asks] { --color: var(--red); grid-column: 1 / -1; }
+.ask-question { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.band[data-band=asks] > .empty { padding-block: 22px; }
+@media (min-width: 701px) and (max-width: 1400px) {
+  .band[data-band=asks] { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .band[data-band=asks] > .band-top, .band[data-band=asks] > .empty, .band[data-band=asks] > .wake { grid-column: 1 / -1; margin: 0; }
+  .band[data-band=asks] > .card { margin: 0; }
+}
+@media (min-width: 1401px) {
+  #board:has([data-band=asks]) { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+  #board:has([data-band=asks]) > .band { grid-column: span 2; }
+  #board:has([data-band=asks]) > .band.list { grid-column: span 5; }
+  #board:has([data-band=asks]) > .band.list[data-band=snoozed] { grid-column: 1 / -1; }
+}
 .band { min-width: 0; --color: var(--muted); }
 .band[data-band=doing] { --color: var(--blue); }
 .band[data-band=waiting] { --color: var(--gold); }
@@ -99,7 +113,9 @@ main { padding-block: 24px 56px; }
 .band[data-band=snoozed] { grid-column: 1 / -1; }
 .wake { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .band-top, h2, .card-top, .card-bottom, .meta, .meta > *, .tag, .actions, .picker { display: flex; align-items: center; }
-.band-top { justify-content: space-between; margin-bottom: 12px; }
+.band-top { justify-content: space-between; margin-bottom: 12px; min-height: 32px; }
+.ask-status { white-space: nowrap; flex-shrink: 0; }
+.ask-question { margin-top: 5px; }
 h2 { font-size: 16px; gap: 8px; }
 h2 .icon { color: var(--color); width: 20px; height: 20px; stroke-width: 2.3; }
 .count {
@@ -285,6 +301,7 @@ textarea { resize: vertical; line-height: 1.6; }
   .toggle { min-height: 34px; }
 }
 @media (pointer: coarse) {
+  .band-top { min-height: 42px; }
   .icon-button, .actions button, .picker, .actions button + .picker { min-height: 42px; min-width: 42px; }
   .meta a { min-height: 40px; }
   .card-top .icon-button { margin-block: -9px; }

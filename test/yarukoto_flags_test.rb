@@ -37,6 +37,79 @@ class YarukotoFlagsTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
+  def test_board_returns_items_with_broken_config
+    id = item('doing', lead: 'sample-lead')
+    File.write(File.join(@store, 'yarukoto-config.md'), "oyakata_hosts: [broken\n---\n")
+    row = board_rows.find { |entry| entry['id'] == id }
+    assert_equal 'elsewhere', row['ask_unknown']
+    assert_nil row['ask']
+  end
+
+  def board_rows(env = {})
+    code = "require #{SCRIPT.inspect}; require #{File.join(File.dirname(SCRIPT), 'yarukoto_board').inspect}; puts JSON.generate(Yarukoto::Board.items)"
+    out, err, status = Open3.capture3(@env.merge(env), RbConfig.ruby, '-e', code)
+    assert status.success?, err
+    JSON.parse(out)
+  end
+
+  def test_board_questions_share_asks_without_writing_numbers
+    leads(lead('sample-lead', needs: 'asonas: choose one'), lead('other-lead', needs: 'someone: choose one'))
+    waiting = item('waiting')
+    doing = item('doing', lead: 'sample-lead')
+    item('doing', lead: 'other-lead')
+    item('waiting', owner: 'asonas')
+    item('waiting', notes: [['asonas', 'answered']])
+    path = File.join(@root, 'state', 'asks.json')
+    rows = board_rows
+    refute File.exist?(path)
+    assert_equal '', rows.find { |row| row['id'] == waiting }.dig('ask', 'question')
+    assert_nil rows.find { |row| row['id'] == doing }.dig('ask', 'number')
+    out, err, status = Open3.capture3(@env, RbConfig.ruby, SCRIPT, 'asks', '--json')
+    assert status.success?, err
+    expected = JSON.parse(out)['asks']
+    bytes = File.binread(path)
+    rows = board_rows
+    expected.each do |ask|
+      assert_equal ask.slice('question', 'lead', 'number'), rows.find { |row| row['id'] == ask['id'] }['ask']
+    end
+    assert_equal bytes, File.binread(path)
+    assert_equal 'listing', board_rows('FAKE_LEADS_FAIL' => '1').find { |row| row['id'] == doing }['ask_unknown']
+    assert_equal bytes, File.binread(path)
+    File.write(path, '{broken')
+    assert_nil board_rows.find { |row| row['id'] == waiting }.dig('ask', 'number')
+    assert_equal '{broken', File.read(path)
+  end
+
+  def test_board_slow_listing_continues_in_background
+    item('doing', lead: 'sample-lead')
+    fake(File.join(@root, 'bin'), 'muse-task', "sleep 4\nputs '[]'\n")
+    code = "require #{SCRIPT.inspect}; require #{File.join(File.dirname(SCRIPT), 'yarukoto_board').inspect}; " \
+           "clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }; " \
+           "start = clock.call; first = Yarukoto::Board.items; elapsed = clock.call - start; " \
+           "sleep 1.3; start = clock.call; second = Yarukoto::Board.items; " \
+           "puts JSON.generate([elapsed, clock.call - start, first, second])"
+    out, err, status = Open3.capture3(@env, RbConfig.ruby, '-e', code)
+    assert status.success?, err
+    first_time, second_time, first, second = JSON.parse(out)
+    assert_operator first_time, :<, 3.8
+    assert_operator second_time, :<, 0.5
+    assert_equal 'listing', first.first['ask_unknown']
+    refute second.first.key?('ask_unknown')
+  end
+
+  def test_board_elsewhere_questions_do_not_list_leads
+    File.write(File.join(@store, 'yarukoto-config.md'),
+               YAML.dump('oyakata_hosts' => { 'work' => 'other-machine', 'personal' => 'test' }) + "---\n")
+    waiting = item('waiting')
+    doing = item('doing', lead: 'sample-lead')
+    marker = File.join(@root, 'called')
+    fake(File.join(@root, 'bin'), 'muse-task', "File.write(#{marker.inspect}, 'called')\nputs '[]'\n")
+    rows = board_rows
+    refute File.exist?(marker)
+    assert_equal({ 'question' => '', 'lead' => nil, 'number' => nil }, rows.find { |row| row['id'] == waiting }['ask'])
+    assert_equal 'elsewhere', rows.find { |row| row['id'] == doing }['ask_unknown']
+  end
+
   def fake(bin, name, body)
     path = File.join(bin, name)
     File.write(path, "#!#{RbConfig.ruby}\n" + body)

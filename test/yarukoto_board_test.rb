@@ -85,13 +85,17 @@ class YarukotoBoardTest < Minitest::Test
   def post(path, body = {})
     response = request(path, body: body)
     assert_equal '200', response.code, response.body
-    JSON.parse(response.body)
+    parsed = JSON.parse(response.body)
+    refute parsed.key?('ask')
+    parsed
   end
 
   def detail(id)
     response = request("/api/items/#{id}")
     assert_equal '200', response.code, response.body
-    JSON.parse(response.body)
+    parsed = JSON.parse(response.body)
+    refute parsed.key?('ask')
+    parsed
   end
 
   def test_reads_all_items_from_disk_and_serves_page
@@ -427,6 +431,9 @@ class YarukotoBoardTest < Minitest::Test
       # The second response must arrive before we allow the first write to finish.
       item = Timeout.timeout(2) { detail(other) }
       assert_equal ['開く項目', '別の本文'], item.values_at('title', 'body')
+      response = Timeout.timeout(2) { request('/api/items') }
+      assert_equal '200', response.code
+      assert_includes JSON.parse(response.body)['items'].map { |row| row['id'] }, other
       assert_nil IO.select([writer], nil, nil, 0)
     end
     assert_match(/HTTP\/1.1 200/, Timeout.timeout(2) { writer.gets })
