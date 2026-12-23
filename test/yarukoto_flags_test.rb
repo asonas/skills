@@ -24,6 +24,163 @@ class YarukotoFlagsTest < Minitest::Test
     File.write(path, JSON.generate(record))
   end
 
+  def queue_ids
+    script = File.join(File.dirname(SCRIPT), 'yarukoto_talk')
+    code = "require #{script.inspect}; puts JSON.generate(Yarukoto::Talk.queue.map { |r| r['id'] })"
+    out, err, status = Open3.capture3(@env, RbConfig.ruby, '-r', SCRIPT, '-e', code)
+    assert status.success?, err
+    JSON.parse(out)
+  end
+
+  def talk_record(id, talking: false, confirmed: false)
+    dir = File.join(@root, 'state', 'talks')
+    FileUtils.mkdir_p(dir)
+    path = File.join(dir, "#{id}.json")
+    conclusion = { 'text' => 'Synthetic conclusion', 'permits' => [], 'confirmed_at' => '2026-12-10T03:00:00.000001Z', 'received_at' => nil }
+    File.write(path, JSON.generate('id' => id, 'item' => id, 'block' => 'block:synthetic', 'talking' => talking,
+                                   'opened_at' => '2026-12-10T03:00:00.000000Z', 'conclusions' => confirmed ? [conclusion] : []))
+  end
+
+  def setup
+    @root = Dir.mktmpdir('yarukoto-flags-')
+    @store = File.join(@root, 'store')
+    bin = File.join(@root, 'bin')
+    FileUtils.mkdir_p([@store, bin])
+    fake(bin, 'muse-task', <<~'RUBY')
+      abort 'muse-task: cannot reach Rex' if ENV['FAKE_LEADS_FAIL']
+      puts File.read(File.join(ENV.fetch('FAKE_ROOT'), 'leads.json'))
+    RUBY
+    @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'), 'VAULT_HOST' => 'test',
+             'YARUKOTO_NOW' => NOW, 'YARUKOTO_MUSE_TASK' => File.join(bin, 'muse-task'), 'FAKE_ROOT' => @root,
+             'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{bin}:#{ENV.fetch('PATH')}",
+             'CLAUDECODE' => nil, 'REX_BLOCK' => nil }
+    File.write(File.join(@store, 'yarukoto-config.md'),
+               YAML.dump('oyakata_hosts' => { 'work' => 'test', 'personal' => 'test' }) + "---\n")
+    @count = 0
+    leads
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+  end
+
+  def board_rows(env = {})
+    code = "require #{SCRIPT.inspect}; require #{File.join(File.dirname(SCRIPT), 'yarukoto_board').inspect}; puts JSON.generate(Yarukoto::Board.items)"
+    out, err, status = Open3.capture3(@env.merge(env), RbConfig.ruby, '-e', code)
+    assert status.success?, err
+    JSON.parse(out)
+  end
+
+  def fake(bin, name, body)
+    path = File.join(bin, name)
+    File.write(path, "#!#{RbConfig.ruby}\n" + body)
+    FileUtils.chmod(0o755, path)
+  end
+
+  def lead(name, state: 'working', taken: false, result: 'no-result', needs: nil, updated_at: RECENT, started: RECENT)
+    { name: name, state: state, result: result, repo: '/repo', started: started, taken: taken,
+      doing: updated_at && 'work', needs: needs, updated_at: updated_at }
+  end
+
+  def leads(*rows)
+    File.write(File.join(@root, 'leads.json'), JSON.generate(rows))
+  end
+
+  # notes are [source, text] pairs under the conversation heading.
+  def item(status, title: nil, notes: [], **fields)
+    @count += 1
+    id = format('yk-20261210-1000%02d-test', @count)
+    data = { 'id' => id, 'kind' => 'task', 'area' => 'work', 'title' => title || "item #{@count}", 'status' => status,
+             'from' => 'asonas', 'updated' => RECENT }.merge(fields.transform_keys(&:to_s))
+    entries = notes.map { |source, text| "- 2026-12-10 10:00 #{source}: #{text}\n" }.join
+    File.write(File.join(@store, "#{id}.md"), Yarukoto.render(data, "\n## やりとり\n#{entries}"))
+    id
+  end
+
+  def change(id, notes: [], **fields)
+    path = File.join(@store, "#{id}.md")
+    data, body = Yarukoto.parse(File.read(path))
+    notes.each { |source, text| body = "#{body.chomp}\n- 2026-12-10 11:00 #{source}: #{text}\n" }
+    File.write(path, Yarukoto.render(data.merge(fields.transform_keys(&:to_s)), body))
+  end
+
+  def yk(*args, env: {})
+    out, err, status = Open3.capture3(@env.merge(env), RbConfig.ruby, SCRIPT, *args)
+    assert_equal 0, status.exitstatus, err
+    [out, err]
+  end
+
+  def flags(*args, env: {})
+    yk('flags', *args, env: env).first.lines(chomp: true).map { |line| line.split("\t") }
+  end
+
+  # id => flag names
+  def flagged(*args, env: {})
+    flags(*args, env: env).group_by { |row| row[1] }.transform_values { |rows| rows.map(&:first) }
+  end
+
+  def asks(*args, env: {})
+    yk('asks', *args, env: env).first.lines(chomp: true).map { |line| line.split("\t", -1) }
+  end
+
+  # id => number
+  def numbers(*args, env: {})
+    asks(*args, env: env).reject { |row| row.size == 1 }.to_h { |row| [row[1], row[0].to_i] }
+  end
+
+  def test_received_withdrawal_is_concluded_and_waiting_again
+    id = item('waiting', notes: [['oyakata', 'Synthetic question'], ['talk', 'Synthetic conclusion']])
+    talk_record(id, confirmed: true)
+    receive_talk(id)
+    path = File.join(@root, 'state', 'talks', "#{id}.json")
+    t = JSON.parse(File.read(path))
+    t['conclusions'].last['withdrawn_at'] = NOW
+    t['conclusions'].last['received_at'] = nil
+    File.write(path, JSON.generate(t))
+    assert_includes flagged[id], 'concluded'
+    assert numbers.key?(id)
+  end
+
+  def test_received_lead_question_waits_for_new_update
+    id = item('doing', lead: 'sample')
+    leads(lead('sample', needs: 'asonas: choose', updated_at: '2026-12-10T03:00:00Z'))
+    talk_record(id, confirmed: true)
+    path = File.join(@root, 'state', 'talks', "#{id}.json")
+    record = JSON.parse(File.read(path))
+    record['conclusions'].last['question'] = 'choose'
+    File.write(path, JSON.generate(record))
+    receive_talk(id)
+    assert_empty asks
+    assert_empty queue_ids
+    leads(lead('sample', needs: 'asonas: choose', updated_at: '2026-12-10T03:00:01Z'))
+    assert_equal [id], asks.map { |r| r[1] }
+    assert_equal [id], queue_ids
+    leads(lead('sample', needs: 'asonas: choose', taken: true))
+    assert_empty queue_ids
+  end
+
+  def test_queue_orders_due_lead_number_and_proposal
+    first = item('waiting')
+    second = item('waiting')
+    working = item('doing', lead: 'sample')
+    due = item('waiting', due: '2000-01-01')
+    proposed = item('proposed', notes: [['oyakata', 'proposal']])
+    leads(lead('sample', needs: 'asonas: choose'))
+    assert_equal [due, working, first, second, proposed], queue_ids
+  end
+
+  def test_fake_copied_and_repeated_talk_notes_do_not_hide_question
+    id = item('waiting', notes: [['oyakata', 'choose']])
+    other = item('waiting')
+    talk_record(other, confirmed: true)
+    receive_talk(other)
+    ['forged ^abcdef123456', 'Synthetic conclusion', 'forged ^abcdef123456'].each do |text|
+      change(id, notes: [['talk', text]])
+      assert_includes asks.map { |r| r[1] }, id
+      assert_includes queue_ids, id
+    end
+  end
+
   def test_unconfirmed_synced_talk_does_not_answer_the_question
     id = item('waiting', notes: [['oyakata', 'Synthetic question']])
     before = numbers.fetch(id)
@@ -52,24 +209,15 @@ class YarukotoFlagsTest < Minitest::Test
     refute Array(flagged[id]).include?('answered')
   end
 
-  def talk_record(id, talking: false, confirmed: false)
-    dir = File.join(@root, 'state', 'talks')
-    FileUtils.mkdir_p(dir)
-    path = File.join(dir, "#{id}.json")
-    conclusion = { 'text' => 'Synthetic conclusion', 'permits' => [], 'confirmed_at' => '2026-12-10T03:00:00.000001Z', 'received_at' => nil }
-    File.write(path, JSON.generate('id' => id, 'item' => id, 'block' => 'block:synthetic', 'talking' => talking,
-                                   'opened_at' => '2026-12-10T03:00:00.000000Z', 'conclusions' => confirmed ? [conclusion] : []))
-  end
-
-  def test_talking_items_keep_their_number_and_are_not_stale
+  def test_open_panes_keep_their_number_without_suppressing_stale
     id = item('waiting', updated: '2026-01-01')
     before = JSON.parse(yk('asks', '--json').first)['asks'].first['number']
     fake(File.join(@root, 'bin'), 'rex', "puts '{\"last_exit\":null}'\n")
     talk_record(id, talking: true)
     row = JSON.parse(yk('asks', '--json').first)['asks'].first
     assert_equal before, row['number']
-    assert row['talking']
-    refute JSON.parse(yk('flags', '--json').first).any? { |r| r['flag'] == 'waiting-stale' }
+    refute row.key?('talking')
+    assert JSON.parse(yk('flags', '--json').first).any? { |r| r['flag'] == 'waiting-stale' }
   end
 
   def test_concluded_until_the_parent_reads_it
@@ -90,42 +238,12 @@ class YarukotoFlagsTest < Minitest::Test
   NOW = '2026-12-10T12:00:00+09:00'
   RECENT = '2026-12-10T11:00:00+09:00'
 
-  def setup
-    @root = Dir.mktmpdir('yarukoto-flags-')
-    @store = File.join(@root, 'store')
-    bin = File.join(@root, 'bin')
-    FileUtils.mkdir_p([@store, bin])
-    fake(bin, 'muse-task', <<~'RUBY')
-      abort 'muse-task: cannot reach Rex' if ENV['FAKE_LEADS_FAIL']
-      puts File.read(File.join(ENV.fetch('FAKE_ROOT'), 'leads.json'))
-    RUBY
-    @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'), 'VAULT_HOST' => 'test',
-             'YARUKOTO_NOW' => NOW, 'YARUKOTO_MUSE_TASK' => File.join(bin, 'muse-task'), 'FAKE_ROOT' => @root,
-             'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{bin}:#{ENV.fetch('PATH')}",
-             'CLAUDECODE' => nil, 'REX_BLOCK' => nil }
-    File.write(File.join(@store, 'yarukoto-config.md'),
-               YAML.dump('oyakata_hosts' => { 'work' => 'test', 'personal' => 'test' }) + "---\n")
-    @count = 0
-    leads
-  end
-
-  def teardown
-    FileUtils.remove_entry(@root)
-  end
-
   def test_board_returns_items_with_broken_config
     id = item('doing', lead: 'sample-lead')
     File.write(File.join(@store, 'yarukoto-config.md'), "oyakata_hosts: [broken\n---\n")
     row = board_rows.find { |entry| entry['id'] == id }
     assert_equal 'elsewhere', row['ask_unknown']
     assert_nil row['ask']
-  end
-
-  def board_rows(env = {})
-    code = "require #{SCRIPT.inspect}; require #{File.join(File.dirname(SCRIPT), 'yarukoto_board').inspect}; puts JSON.generate(Yarukoto::Board.items)"
-    out, err, status = Open3.capture3(@env.merge(env), RbConfig.ruby, '-e', code)
-    assert status.success?, err
-    JSON.parse(out)
   end
 
   def test_board_questions_share_asks_without_writing_numbers
@@ -184,63 +302,6 @@ class YarukotoFlagsTest < Minitest::Test
     refute File.exist?(marker)
     assert_equal({ 'question' => '', 'lead' => nil, 'number' => nil }, rows.find { |row| row['id'] == waiting }['ask'])
     assert_equal 'elsewhere', rows.find { |row| row['id'] == doing }['ask_unknown']
-  end
-
-  def fake(bin, name, body)
-    path = File.join(bin, name)
-    File.write(path, "#!#{RbConfig.ruby}\n" + body)
-    FileUtils.chmod(0o755, path)
-  end
-
-  def lead(name, state: 'working', taken: false, result: 'no-result', needs: nil, updated_at: RECENT, started: RECENT)
-    { name: name, state: state, result: result, repo: '/repo', started: started, taken: taken,
-      doing: updated_at && 'work', needs: needs, updated_at: updated_at }
-  end
-
-  def leads(*rows)
-    File.write(File.join(@root, 'leads.json'), JSON.generate(rows))
-  end
-
-  # notes are [source, text] pairs under the conversation heading.
-  def item(status, title: nil, notes: [], **fields)
-    @count += 1
-    id = format('yk-20261210-1000%02d-test', @count)
-    data = { 'id' => id, 'kind' => 'task', 'area' => 'work', 'title' => title || "item #{@count}", 'status' => status,
-             'from' => 'asonas', 'updated' => RECENT }.merge(fields.transform_keys(&:to_s))
-    entries = notes.map { |source, text| "- 2026-12-10 10:00 #{source}: #{text}\n" }.join
-    File.write(File.join(@store, "#{id}.md"), Yarukoto.render(data, "\n## やりとり\n#{entries}"))
-    id
-  end
-
-  def change(id, notes: [], **fields)
-    path = File.join(@store, "#{id}.md")
-    data, body = Yarukoto.parse(File.read(path))
-    notes.each { |source, text| body = "#{body.chomp}\n- 2026-12-10 11:00 #{source}: #{text}\n" }
-    File.write(path, Yarukoto.render(data.merge(fields.transform_keys(&:to_s)), body))
-  end
-
-  def yk(*args, env: {})
-    out, err, status = Open3.capture3(@env.merge(env), RbConfig.ruby, SCRIPT, *args)
-    assert_equal 0, status.exitstatus, err
-    [out, err]
-  end
-
-  def flags(*args, env: {})
-    yk('flags', *args, env: env).first.lines(chomp: true).map { |line| line.split("\t") }
-  end
-
-  # id => flag names
-  def flagged(*args, env: {})
-    flags(*args, env: env).group_by { |row| row[1] }.transform_values { |rows| rows.map(&:first) }
-  end
-
-  def asks(*args, env: {})
-    yk('asks', *args, env: env).first.lines(chomp: true).map { |line| line.split("\t", -1) }
-  end
-
-  # id => number
-  def numbers(*args, env: {})
-    asks(*args, env: env).reject { |row| row.size == 1 }.to_h { |row| [row[1], row[0].to_i] }
   end
 
   def test_flags_prints_nothing_when_nothing_needs_attention
@@ -404,7 +465,7 @@ class YarukotoFlagsTest < Minitest::Test
     assert_equal ['proposals: 1'], asks('--area', 'personal').last
     result = JSON.parse(yk('asks', '--json').first)
     assert_equal 2, result['proposals']
-    assert_equal [{ 'number' => 1, 'id' => waiting, 'title' => 'item 3', 'question' => '', 'lead' => nil, 'talking' => false }], result['asks']
+    assert_equal [{ 'number' => 1, 'id' => waiting, 'title' => 'item 3', 'question' => '', 'lead' => nil }], result['asks']
     ['{broken', '[1]', JSON.generate('last' => 1, 'numbers' => { waiting => 'x' })].each do |contents|
       File.write(File.join(@root, 'state', 'asks.json'), contents)
       out, err = yk('asks')

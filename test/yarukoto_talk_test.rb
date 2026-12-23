@@ -6,17 +6,30 @@ require_relative '../skills/yarukoto/scripts/yarukoto'
 require_relative '../skills/yarukoto/scripts/yarukoto_talk'
 
 class YarukotoTalkTest < Minitest::Test
+  parallelize_me!
+  def pane(*args, input: {})
+    success('talk', *args, env: { 'YARUKOTO_TALK' => talks.first.fetch('id'), 'REX_BLOCK' => talks.first.fetch('block') }, input: input)
+  end
+
+  def utter(text)
+    pane('hook', 'prompt', input: { 'prompt' => text })
+    talks.first['utterances'].last['n'].to_s
+  end
+
+  def shown
+    pane('hook', 'stop', input: { 'last_assistant_message' => 'Which option?' })
+  end
+
   def setup
     @root = Dir.mktmpdir
     @cli = File.expand_path('../skills/yarukoto/scripts/yarukoto.rb', __dir__)
-    %w[bin store state config/sessions blocks].each { |d| FileUtils.mkdir_p(File.join(@root, d)) }
+    %w[bin store state blocks].each { |d| FileUtils.mkdir_p(File.join(@root, d)) }
     @env = { 'PATH' => "#{@root}/bin:#{ENV['PATH']}", 'YARUKOTO_DIR' => "#{@root}/store",
              'YARUKOTO_STATE' => "#{@root}/state", 'CLAUDE_CONFIG_DIR' => "#{@root}/config",
              'YARUKOTO_MUSE_TASK' => "#{@root}/bin/muse-task", 'VAULT_HOST' => 'synthetic',
              'REX_BLOCK' => 'block:parent', 'YARUKOTO_TALK' => nil, 'YARUKOTO_TALK_START_WAIT' => '0',
              'TALK_TEST_ROOT' => @root, 'TALK_TEST_CLI' => @cli }
     File.write("#{@root}/store/yarukoto-config.md", "---\noyakata_hosts:\n  personal: synthetic\n  work: other\n---\n")
-    File.write("#{@root}/config/sessions/123.json", JSON.generate('sessionId' => 'parent-session', 'cwd' => @root))
     File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil, 'foreground' => { 'pid' => 123 }, 'child' => { 'cwd' => @root }))
     executable('muse-task', <<~'RUBY')
       case ARGV.first
@@ -50,6 +63,8 @@ class YarukotoTalkTest < Minitest::Test
           Process.detach(pid)
         end
         puts JSON.generate('block_ids' => [block])
+      elsif ARGV[1] == 'close'
+        File.write("#{root}/blocks/#{ARGV[2]}", 'gone')
       else
         path = "#{root}/blocks/#{ARGV[ARGV.index('-b') + 1]}"
         exit 3 unless File.exist?(path)
@@ -106,44 +121,462 @@ class YarukotoTalkTest < Minitest::Test
     out
   end
 
-  def confirm(text = "Synthetic decision\nNext action", permit: nil)
-    env = { 'YARUKOTO_TALK' => talks.last.fetch('id'), 'REX_BLOCK' => talks.last['block'] }
-    args = ['talk', 'draft']
-    args += ['--permit', permit] if permit
-    success(*args, text, env: env)
-    success('talk', 'hook', 'draft', env: env)
-    code = talks.last.dig('draft', 'code')
-    JSON.parse(success('talk', 'hook', 'prompt', env: env, input: { 'prompt' => "確定 #{code}", 'session_id' => 'synthetic' }))
-  end
-
-  def test_open_forks_the_parent_beside_it
+  def test_three_answers_finish_and_keep_original_text
+    make_item(2)
+    make_item(3)
     open_item
-    argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }.find { |r| r.first == 'split' }
-    %w[--split=right --focus=false --resume --fork-session parent-session CLAUDE_CODE_DISABLE_CRON=1].each { |v| assert_includes argv, v }
-    %w[-s -b].each { |v| assert_equal 'block:parent', argv[argv.index(v) + 1] }
-    assert_equal @root, argv[argv.index('-c') + 1]
-    assert_includes argv, "YARUKOTO_TALK=#{talks.first['id']}"
-    assert_equal talks.first['id'], argv[argv.index('--session-id') + 1]
-    assert_includes argv.last, @id
-    refute_includes argv.last, 'SECRET BODY'
-    assert_equal 4, JSON.parse(argv[argv.index('--settings') + 1])['hooks'].size
+    pane('next')
+    3.times do |i|
+      shown
+      utter('Can you explain?')
+      shown
+      n = utter("answer #{i}\nsecond line")
+      pane('answer', n)
+    end
+    t = talks.first
+    assert_nil t['current']
+    assert t['finished_at']
+    assert_equal 3, t['conclusions'].size
+    assert_equal "answer 0\nsecond line", t['conclusions'].first['text']
+    assert_nil t['utterances'].first['used_by']
+    assert_includes pane('hook', 'notice'), 'これで全部終わり'
+    assert_empty pane('hook', 'notice')
   end
 
-  def test_second_item_opens_below_the_first
+  def test_deferred_answer_undo_and_stop_notice
     open_item
-    open_item(make_item(2))
-    assert_includes File.read("#{@root}/argv"), '--split=below'
+    pane('next')
+    pane('later')
+    pane('next', '--deferred')
+    shown
+    pane('answer', utter('chosen'))
+    assert_empty talks.first['deferred']
+    assert_includes pane('hook', 'stop'), '記録しました'
+    assert_nil talks.first['notice']
+    assert_includes pane('undo', @id), 'talk next'
+    assert_includes pane('next'), @id
   end
 
-  def test_fresh_does_not_resume
-    open_item(@id, '--fresh')
-    refute_includes File.read("#{@root}/argv"), '--resume'
+  def test_nested_item_lock_releases_after_exception
+    script = <<~'RUBY'
+      require ENV.fetch('TALK_TEST_CLI')
+      begin
+        Yarukoto.locked { Yarukoto.locked { raise 'nested' } }
+      rescue RuntimeError
+      end
+      Yarukoto.locked do
+        Yarukoto.locked do
+          File.open(File.join(Yarukoto.state_dir, 'lock'), 'r+') do |f|
+            abort 'unlocked' if f.flock(File::LOCK_EX | File::LOCK_NB)
+          end
+        end
+      end
+    RUBY
+    _, err, status = Open3.capture3(@env, RbConfig.ruby, '-e', script)
+    assert status.success?, err
   end
 
+  def test_answer_and_permission_save_hold_item_lock
+    probe = File.join(@root, 'probe.rb')
+    File.write(probe, <<~'RUBY')
+      require ENV.fetch('TALK_TEST_CLI')
+      require File.join(File.dirname(ENV.fetch('TALK_TEST_CLI')), 'yarukoto_talk')
+      module SaveProbe
+        def save(t)
+          if t['conclusions'].any?
+            File.open(File.join(Yarukoto.state_dir, 'lock'), 'r+') do |f|
+              abort 'answer saved without item lock' if f.flock(File::LOCK_EX | File::LOCK_NB)
+            end
+          end
+          super
+        end
+      end
+      Yarukoto::Talk.singleton_class.prepend(SaveProbe)
+      Yarukoto.main(ARGV)
+    RUBY
+    open_item
+    pane('next')
+    shown
+    n = utter('chosen')
+    @cli = probe
+    pane('answer', n)
+    @cli = @env.fetch('TALK_TEST_CLI')
+    pane('undo', @id)
+    pane('next')
+    pane('permit', 'push owner/repo topic')
+    shown
+    @cli = probe
+    utter('はい')
+    assert_equal 2, talks.first['conclusions'].size
+  end
+
+  def test_failed_lead_listing_does_not_grant_permission
+    open_item
+    pane('next')
+    path = Dir.glob("#{@root}/state/talks/*.json").first
+    t = talks.first
+    t['current']['lead'] = 'synthetic-lead'
+    File.write(path, JSON.generate(t))
+    pane('permit', 'push owner/repo topic')
+    shown
+    executable('muse-task', "exit 1\n")
+    assert_includes pane('hook', 'prompt', input: { 'prompt' => 'はい' }), '許可は付いていない'
+    assert_empty talks.first['conclusions']
+    assert_nil talks.first['pending']
+  end
+
+  def test_permission_requires_display_and_is_consumed_once
+    open_item
+    pane('next')
+    pane('permit', 'push owner/repo feature')
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    assert talks.first['pending']
+    shown
+    utter('はい')
+    assert_equal 'feature', talks.first['conclusions'].last['permits'].first['target']
+    %w[pr-create].each do |op|
+      refused('talk', 'use', @id, '--permit', "#{op} owner/repo feature")
+    end
+    refused('talk', 'use', @id, '--permit', 'push other/repo feature')
+    refused('talk', 'use', @id, '--permit', 'push owner/repo other')
+    success('talk', 'use', @id, '--permit', 'push owner/repo feature')
+    refused('talk', 'use', @id, '--permit', 'push owner/repo feature')
+    result = success('talk', 'result', @id)
+    ['asonas の原文:', 'AI が書いた物。答えではない', '許可:'].each do |label|
+      assert_includes result, label
+    end
+  end
+
+  def test_pending_utterances_are_recorded_in_number_order
+    open_item
+    pane('next')
+    shown
+    first = utter('first')
+    second = utter('second')
+    pane('permit', 'push owner/repo topic', '--with', "#{second},#{first}")
+    shown
+    utter('はい')
+    assert_equal "first\nsecond\nはい", talks.first['conclusions'].last['text']
+  end
+
+  def test_correction_and_withdrawal
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('original'))
+    success('talk', 'result', @id)
+    n = utter('corrected')
+    pane('answer', n, '--item', @id)
+    c = talks.first['conclusions'].last
+    assert c['replaces']
+    result = success('talk', 'result', @id)
+    assert_includes result, "前の答え:\noriginal"
+    pane('answer', utter('corrected again'), '--item', @id)
+    result = success('talk', 'result', @id)
+    assert_includes result, "前の答え:\ncorrected"
+    assert_includes result, "前の答え:\noriginal"
+    refute_includes pane('hook', 'notice'), 'talk next'
+    assert_empty c['permits']
+    assert_nil talks.first['current']
+    pane('undo', @id)
+    refute_includes pane('hook', 'notice'), 'talk next'
+    refused('talk', 'undo', @id, env: { 'YARUKOTO_TALK' => talks.first['id'] })
+    assert talks.first['conclusions'].last['withdrawn_at']
+    assert_nil talks.first['conclusions'].last['received_at']
+    assert_includes File.read("#{@root}/store/#{@id}.md"), 'talk: 答えを取り消した'
+    pane('next')
+    assert_equal @id, talks.first.dig('current', 'item')
+  end
+
+  def test_pending_replacement_rejection_and_changed_question
+    open_item
+    pane('next')
+    pane('permit', 'push owner/repo old')
+    shown
+    pane('permit', 'push owner/repo new')
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    shown
+    utter('違います')
+    assert_nil talks.first['pending']
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    pane('permit', 'push owner/repo new')
+    shown
+    File.open("#{@root}/store/#{@id}.md", 'a') do |f|
+      f.puts '- 2026-12-23 12:00 oyakata: replacement question'
+    end
+    utter('はい')
+    assert_empty talks.first['conclusions']
+  end
+
+  def test_pending_does_not_follow_another_item
+    second = make_item(2)
+    open_item
+    pane('next')
+    pane('permit', 'push owner/repo old')
+    pane('next', second)
+    shown
+    utter('はい')
+    assert_nil talks.first['pending']
+    assert_empty talks.first['conclusions']
+  end
+
+  def test_guard_wrapped_commands
+    denied = ['ruby /tmp/yarukoto.rb talk h\\ook stop',
+      'sh -c "git push"', 'env X=1 gh pr create', 'command rex ls',
+      'cat /tmp/state/talks/a.json', 'echo YARUKOTO_STATE',
+      'sudo yarukoto set id status=done']
+    allowed = ['env X=1 yarukoto talk next', 'ruby /tmp/yarukoto.rb talk answer 1',
+      'yarukoto talk permit "push o/r b"', 'git status']
+    denied.each { |c| assert Yarukoto::Talk.denied?(c), c }
+    allowed.each { |c| refute Yarukoto::Talk.denied?(c), c }
+  end
+
+  def test_original_whitespace_is_preserved_but_note_matches
+    open_item
+    pane('next')
+    shown
+    text = "\n  original\tanswer\ncontinued  \n"
+    pane('answer', utter(text))
+    assert_equal text, talks.first['conclusions'].last['text']
+    success('talk', 'result', @id)
+    assert_empty JSON.parse(success('asks', '--json'))['asks']
+  end
+
+  def test_first_survives_current_redisplay_and_explicit_deferred_selection
+    second = make_item(2)
+    open_item
+    pane('next')
+    open_item(second)
+    pane('next')
+    assert_equal second, talks.first['first']
+    pane('later')
+    assert_equal second, talks.first.dig('current', 'item')
+    assert_nil talks.first['first']
+    pane('next', @id)
+    assert_equal @id, talks.first.dig('current', 'item')
+  end
+
+  def test_legacy_result_and_permit
+    FileUtils.mkdir_p("#{@root}/state/talks")
+    t = { 'id' => 'legacy', 'item' => @id, 'conclusions' => [
+      { 'text' => 'legacy answer', 'confirmed_at' => Time.now.utc.iso8601,
+        'permits' => [{ 'op' => 'push', 'repo' => 'owner/repo', 'branch' => 'old' }] }
+    ] }
+    File.write("#{@root}/state/talks/legacy.json", JSON.generate(t))
+    assert_includes success('talk', 'result', @id), 'legacy answer'
+    success('talk', 'use', @id, '--permit', 'push owner/repo old')
+    refused('talk', 'use', @id, '--permit', 'push owner/repo old')
+  end
+
+  def test_early_prompt_is_rejected_and_automatic_prompts_are_ignored
+    open_item
+    pane('next')
+    utter('early')
+    error = refused('talk', 'answer', '1', env: { 'YARUKOTO_TALK' => talks.first['id'] })
+    assert_includes error, '表示される前'
+    pane('hook', 'prompt', input: { 'prompt' => '[yarukoto] start' })
+    pane('hook', 'prompt', input: { 'prompt' => '<task-notification>done' })
+    assert_equal 1, talks.first['utterances'].size
+    shown
+    a = utter('first')
+    b = utter('second')
+    pane('answer', b, a)
+    assert_equal "first\nsecond", talks.first['conclusions'].first['text']
+  end
+
+  def test_deferred_round_and_new_arrivals
+    second = make_item(2)
+    open_item
+    pane('next')
+    pane('later')
+    assert_equal second, talks.first.dig('current', 'item')
+    pane('later')
+    assert talks.first['finished_at']
+    pane('next', '--deferred')
+    assert_equal @id, talks.first.dig('current', 'item')
+    pane('later')
+    assert_equal second, talks.first.dig('current', 'item')
+    pane('later')
+    assert_nil talks.first['current']
+    refute talks.first['show_deferred']
+    third = make_item(3)
+    pane('next')
+    assert_equal third, talks.first.dig('current', 'item')
+  end
+
+  def test_invalid_numbers_and_previous_item_utterances
+    second = make_item(2)
+    open_item
+    pane('next')
+    shown
+    n = utter('answer')
+    %w[999].each { |bad| refused('talk', 'answer', bad, env: { 'YARUKOTO_TALK' => talks.first['id'] }) }
+    refused('talk', 'answer', n, n, env: { 'YARUKOTO_TALK' => talks.first['id'] })
+    pane('next', second)
+    shown
+    refused('talk', 'answer', n, env: { 'YARUKOTO_TALK' => talks.first['id'] })
+    pane('next', @id)
+    pane('answer', n)
+    shown
+    refused('talk', 'answer', n, env: { 'YARUKOTO_TALK' => talks.first['id'] })
+    assert_equal 1, talks.first['conclusions'].size
+  end
+
+  def test_changed_question_is_not_recorded
+    open_item
+    pane('next')
+    shown
+    n = utter('answer')
+    path = "#{@root}/store/#{@id}.md"
+    File.open(path, 'a') { |f| f.puts '- 2026-12-23 12:00 oyakata: replacement question' }
+    assert_includes refused('talk', 'answer', n, env: { 'YARUKOTO_TALK' => talks.first['id'] }), '質問が変わった'
+    assert_empty talks.first['conclusions']
+    pane('next')
+    assert_nil talks.first.dig('current', 'shown_at')
+    shown
+    refused('talk', 'answer', n, env: { 'YARUKOTO_TALK' => talks.first['id'] })
+    refused('talk', 'permit', 'push owner/repo feature', '--with', n,
+      env: { 'YARUKOTO_TALK' => talks.first['id'] })
+  end
+
+  def test_permission_answer_with_trailing_space_stays_answered
+    open_item
+    pane('next')
+    pane('permit', 'push owner/repo feature')
+    shown
+    utter('はい ')
+    success('talk', 'result', @id)
+    assert_empty JSON.parse(success('asks', '--json'))['asks']
+  end
+
+  def test_affirmative_table_and_final_permission_notice
+    { 'はいお願いします' => true, 'はい。お願いします' => true,
+      'いいですよ' => false, 'いいです' => false, 'お願い' => true, 'はい、でも待って' => false,
+      'はい？' => false }.each do |text, expected|
+      assert_equal expected, Yarukoto::Talk.affirmative?(text), text
+    end
+    open_item
+    pane('next')
+    pane('permit', 'push owner/repo feature')
+    assert_includes shown, 'branch feature'
+    output = pane('hook', 'prompt', input: { 'prompt' => 'はいお願いします' })
+    assert_includes output, 'これで全部終わりです'
+    assert_nil talks.first['notice']
+    assert_empty pane('hook', 'notice')
+  end
+
+  def test_wrapped_guard_table
+    %w[env sudo command exec nohup time xargs].each do |wrapper|
+      ['true && ', 'true; ', 'true | ', 'echo $(', 'echo `'].each do |prefix|
+        assert Yarukoto::Talk.denied?("#{prefix}#{wrapper} git -c x=y push"), wrapper
+      end
+    end
+    ['git --git-dir=/tmp/example push', 'ruby yarukoto.rb set x',
+      'true; sh -c "git push"', 'ruby -e Yarukoto::Talk',
+      'cat yarukoto_talk.rb'].each { |cmd| assert Yarukoto::Talk.denied?(cmd), cmd }
+    ['git status', 'env git -C /tmp status', 'yarukoto talk next',
+      'yarukoto talk permit "push o/r b"', 'true; command yarukoto show x'].each do |cmd|
+      refute Yarukoto::Talk.denied?(cmd), cmd
+    end
+  end
+
+  def test_answer_note_and_parent_notification
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter("original\ncontinued"))
+    c = talks.first['conclusions'].first
+    assert_includes File.read("#{@root}/store/#{@id}.md"), "talk: original ^#{c['id']}\n  continued"
+    assert File.exist?("#{@root}/notice")
+  end
+
+  def test_note_failure_preserves_ledger
+    open_item
+    pane('next')
+    shown
+    n = utter('keep this')
+    code = "require #{@cli.inspect}; require #{File.join(File.dirname(@cli), 'yarukoto_talk').inspect}; def Yarukoto.record_note(*); raise 'synthetic note failure'; end; Yarukoto::Talk.run(['answer', #{n.inspect}])"
+    _, err, status = Open3.capture3(@env.merge('YARUKOTO_TALK' => talks.first['id']), RbConfig.ruby, '-e', code)
+    assert status.success?, err
+    assert_equal 'keep this', talks.first['conclusions'].first['text']
+    assert_includes pane('hook', 'notice'), 'synthetic note failure'
+  end
+
+  def test_notification_failure_is_reported_after_note_is_saved
+    open_item
+    pane('next')
+    shown
+    executable('muse-task', <<~'RUBY')
+      case ARGV.first
+      when 'parent' then puts 'block:parent'
+      when 'ls' then puts '[]'
+      when 'tell' then abort 'synthetic notification failure'
+      end
+    RUBY
+    pane('answer', utter('saved answer'))
+    assert_equal 1, talks.first['conclusions'].size
+    assert_includes File.read("#{@root}/store/#{@id}.md"), 'talk: saved answer ^'
+    assert_includes pane('hook', 'notice'), 'synthetic notification failure'
+  end
+
+  def test_parent_answer_removes_current_without_recording
+    open_item
+    pane('next')
+    shown
+    n = utter('too late')
+    File.open("#{@root}/store/#{@id}.md", 'a') { |f| f.puts '- 2026-12-23 12:00 asonas: answered elsewhere' }
+    assert_includes refused('talk', 'answer', n, env: { 'YARUKOTO_TALK' => talks.first['id'] }), '質問が変わった'
+    assert_empty talks.first['conclusions']
+    pane('next')
+    assert_nil talks.first['current']
+  end
   def test_opening_twice_shows_the_first_pane
     open_item
     assert_includes open_item, 'already open'
     assert_equal '1', File.read("#{@root}/count")
+  end
+
+  def test_launch_arguments_keep_prompt_last
+    open_item
+    argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }.find { |r| r.first == 'split' }
+    assert_equal '[yarukoto] 最初の質問を出してください', argv.last
+    assert_equal '--', argv[-2]
+    assert_equal 'Bash,Read,Grep,Glob,WebFetch,WebSearch', argv[argv.index('--tools') + 1]
+    assert_includes argv, 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1'
+    assert_includes argv, 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false'
+    assert_includes argv, '--strict-mcp-config'
+    assert_equal '相談', argv[argv.index('-n') + 1]
+    refute_includes argv.join, 'SECRET BODY'
+    refute_includes argv.join, @id
+    assert_equal 5, JSON.parse(argv[argv.index('--settings') + 1])['hooks'].size
+  end
+
+  def test_no_questions_opens_nothing
+    File.unlink("#{@root}/store/#{@id}.md")
+    assert_includes success('talk'), 'no questions are waiting'
+    assert_empty talks
+  end
+
+  def test_second_item_becomes_first_without_a_split
+    open_item
+    id = make_item(2)
+    assert_includes open_item(id), 'already open'
+    assert_equal id, talks.first['first']
+    assert_equal '1', File.read("#{@root}/count")
+  end
+
+  def test_finished_pane_is_closed_before_reopening
+    open_item
+    t = talks.first
+    t['finished_at'] = Time.now.utc.iso8601
+    File.write("#{@root}/state/talks/#{t['id']}.json", JSON.generate(t))
+    open_item
+    assert_equal '2', File.read("#{@root}/count")
+    assert talks.first['closed_at']
+    assert_includes File.read("#{@root}/argv"), ['block', 'close', t['block'], '-s', t['block']].join("\0")
   end
 
   def test_concurrent_opens_split_once
@@ -183,22 +616,9 @@ class YarukotoTalkTest < Minitest::Test
 
   def test_numbers_come_from_asks
     File.write("#{@root}/state/asks.json", JSON.generate('last' => 3, 'numbers' => { @id => 3 }))
-    assert_includes open_item('3'), @id
+    assert_includes open_item('3'), 'next: Synthetic item'
     assert_includes open_item('#3'), 'already open'
     assert_includes refused('talk', '99'), 'run yarukoto asks'
-  end
-
-  def test_follows_the_parents_current_session
-    open_item
-    File.write("#{@root}/config/sessions/123.json", JSON.generate('sessionId' => 'new-session', 'cwd' => @root))
-    open_item(make_item(2))
-    assert_equal 'new-session', talks.max_by { |t| t['opened_at'] }.dig('parent', 'session')
-  end
-
-  def test_missing_session_file_suggests_fresh
-    File.unlink("#{@root}/config/sessions/123.json")
-    assert_includes refused('talk', @id), '--fresh'
-    open_item(@id, '--fresh')
   end
 
   def test_refuses_items_that_do_not_wait_for_asonas
@@ -211,63 +631,11 @@ class YarukotoTalkTest < Minitest::Test
     refused('talk', @id, env: { 'CLAUDECODE' => '1', 'REX_BLOCK' => 'block:other' })
   end
 
-  def test_confirmation_records_ledger_note_and_notice
-    open_item
-    output = confirm
-    assert output['systemMessage'].end_with?('結論を記録しました。この pane は閉じてかまいません。')
-    assert_includes File.read("#{@root}/store/#{@id}.md"), "talk: Synthetic decision\n  Next action"
-    assert_includes File.read("#{@root}/notice"), 'from=talk'
-    assert_equal 1, talks.first['conclusions'].size
-  end
-
-  def test_replaced_draft_cannot_be_confirmed_with_the_old_code
-    open_item
-    env = { 'YARUKOTO_TALK' => talks.first['id'] }
-    success('talk', 'draft', 'old', env: env)
-    success('talk', 'hook', 'draft', env: env)
-    code = talks.first.dig('draft', 'code')
-    success('talk', 'draft', 'new', env: env)
-    success('talk', 'hook', 'draft', env: env)
-    assert_equal 'block', JSON.parse(success('talk', 'hook', 'prompt', env: env, input: { 'prompt' => "確定 #{code}" }))['decision']
-  end
-
-  def test_failed_note_keeps_the_conclusion
-    open_item
-    original = File.read("#{@root}/store/#{@id}.md")
-    File.write("#{@root}/store/#{@id}.md", 'broken')
-    assert_includes confirm['systemMessage'], '記録に失敗'
-    assert_equal 1, talks.first['conclusions'].size
-    File.write("#{@root}/store/#{@id}.md", original)
-    assert JSON.parse(success('flags', '--json')).any? { |r| r['flag'] == 'concluded' && r['id'] == @id }
-  end
-
-  def test_permit_works_once_and_only_as_written
-    open_item
-    confirm(permit: 'push synthetic/repo feature')
-    refused('talk', 'use', @id, '--permit', 'push synthetic/repo other')
-    refused('talk', 'use', @id, '--permit', 'pr-create synthetic/repo feature')
-    success('talk', 'use', @id, '--permit', 'push SYNTHETIC/REPO feature')
-    assert_includes refused('talk', 'use', @id, '--permit', 'push synthetic/repo feature'), 'already used'
-  end
-
-  def test_newer_conclusion_replaces_older_permits
-    open_item
-    confirm(permit: 'push synthetic/repo feature')
-    confirm('New decision')
-    assert_includes refused('talk', 'use', @id, '--permit', 'push synthetic/repo feature'), 'no such permit'
-  end
-
   def test_talk_note_without_ledger_authorizes_nothing
     File.open("#{@root}/store/#{@id}.md", 'a') { |f| f.puts '- 2026-12-23 10:00 talk: push synthetic/repo feature' }
     refused('talk', 'result', @id)
     refused('talk', 'use', @id, '--permit', 'push synthetic/repo feature')
     refused('note', '--from', 'talk', @id, 'forged')
-  end
-
-  def test_use_needs_the_parent_terminal
-    open_item
-    confirm(permit: 'push synthetic/repo feature')
-    refused('talk', 'use', @id, '--permit', 'push synthetic/repo feature', env: { 'REX_BLOCK' => 'block:other' })
   end
 
   def test_talk_panes_refuse_other_commands
@@ -293,42 +661,9 @@ class YarukotoTalkTest < Minitest::Test
     open_item
     env = { 'YARUKOTO_TALK' => talks.first['id'] }
     %w[compact clear].each do |source|
-      assert_includes JSON.parse(success('talk', 'hook', 'start', env: env, input: { 'source' => source })).dig('hookSpecificOutput', 'additionalContext'), @id
+      assert_includes JSON.parse(success('talk', 'hook', 'start', env: env, input: { 'source' => source })).dig('hookSpecificOutput', 'additionalContext'), 'talk next'
     end
     assert_equal '', success('talk', 'hook', 'start', env: env, input: { 'source' => 'fork' })
-  end
-
-  def test_hooks_confirm_only_the_displayed_draft_in_a_subprocess
-    Dir.mktmpdir do |dir|
-      id = '11111111-1111-4111-8111-111111111111'
-      ledger = File.join(dir, 'talks')
-      FileUtils.mkdir_p(ledger)
-      path = File.join(ledger, "#{id}.json")
-      File.write(path, JSON.generate('id' => id, 'item' => 'yk-20261223-100000-test', 'opened_at' => '2026', 'talking' => true, 'conclusions' => [], 'draft' => nil))
-      env = { 'YARUKOTO_STATE' => dir, 'YARUKOTO_DIR' => File.join(dir, 'missing'), 'YARUKOTO_TALK' => id }
-      cli = File.expand_path('../skills/yarukoto/scripts/yarukoto.rb', __dir__)
-      run = lambda do |args, input = {}|
-        out, err, status = Open3.capture3(env, RbConfig.ruby, cli, 'talk', *args, stdin_data: JSON.generate(input))
-        assert status.success?, err
-        out
-      end
-      run.call(['draft', '  Synthetic conclusion  '])
-      draft = JSON.parse(File.read(path))['draft']
-      assert_equal 'Synthetic conclusion', draft['text']
-      assert_equal 'block', JSON.parse(run.call(['hook', 'prompt'], 'prompt' => "確定 #{draft['code']}"))['decision']
-      shown = JSON.parse(run.call(['hook', 'draft']))
-      assert_includes shown['systemMessage'], draft['text']
-      wrong = draft['code'] == '0000' ? '0001' : '0000'
-      assert_equal 'block', JSON.parse(run.call(['hook', 'prompt'], 'prompt' => "確定 #{wrong}"))['decision']
-      assert_equal '', run.call(['hook', 'prompt'], 'prompt' => "please 確定 #{draft['code']}")
-      confirmed = JSON.parse(run.call(['hook', 'prompt'], 'prompt' => "確定 #{draft['code']}", 'session_id' => 'synthetic'))
-      assert_includes confirmed['systemMessage'], '記録に失敗'
-      record = JSON.parse(File.read(path))
-      assert_nil record['draft']
-      refute record['talking']
-      assert_equal 'Synthetic conclusion', record['conclusions'].last['text']
-      assert_match(/\.\d{6}Z\z/, record['conclusions'].last['confirmed_at'])
-    end
   end
 
   def test_guard_hook_does_not_require_a_ledger
@@ -349,25 +684,59 @@ class YarukotoTalkTest < Minitest::Test
     ['git push', 'git -C /tmp push', '/tmp/yarukoto set id status=done', 'muse-task parent --claim', 'gh pr merge 1'].each do |command|
       assert Yarukoto::Talk.denied?(command), command
     end
-    ['yarukoto show id', 'yarukoto talk draft "git push"', 'git status', 'muse-task parent'].each do |command|
+    ['yarukoto show id', 'yarukoto talk permit "push o/r b"', 'git status', 'muse-task parent'].each do |command|
       refute Yarukoto::Talk.denied?(command), command
     end
   end
 
   def test_ledger_permissions_and_latest_conclusion
     Dir.mktmpdir do |dir|
-      old = ENV['YARUKOTO_STATE']
-      ENV['YARUKOTO_STATE'] = dir
-      begin
+      code = <<~'RUBY'
         Yarukoto::Talk.locked do
           Yarukoto::Talk.save('id' => 'test', 'item' => 'item', 'opened_at' => '2026', 'conclusions' => [{ 'confirmed_at' => '2026', 'text' => 'confirmed', 'permits' => [] }])
         end
-        assert Yarukoto::Talk.overview.dig('item', :conclusion)
-        assert_equal 0o600, File.stat(File.join(dir, 'talks/test.json')).mode & 0o777
-        assert_equal 0o700, File.stat(File.join(dir, 'talks')).mode & 0o777
-      ensure
-        old ? ENV['YARUKOTO_STATE'] = old : ENV.delete('YARUKOTO_STATE')
-      end
+        abort unless Yarukoto::Talk.overview.dig('item', :conclusion)
+      RUBY
+      _, err, status = Open3.capture3(@env.merge('YARUKOTO_STATE' => dir), RbConfig.ruby, '-r', @cli, '-r', File.join(File.dirname(@cli), 'yarukoto_talk'), '-e', code)
+      assert status.success?, err
+      assert_equal 0o600, File.stat(File.join(dir, 'talks/test.json')).mode & 0o777
+      assert_equal 0o700, File.stat(File.join(dir, 'talks')).mode & 0o777
     end
+  end
+
+  def test_queue_ledger_withdrawal_does_not_revive_an_older_answer
+    Dir.mktmpdir do |dir|
+      code = <<~'RUBY'
+        Yarukoto::Talk.locked do
+          Yarukoto::Talk.save('id' => 'queue', 'queue' => true, 'conclusions' => [
+            { 'id' => '111111111111', 'item' => 'item', 'text' => 'old', 'confirmed_at' => '2026-12-22T00:00:00Z' },
+            { 'id' => '222222222222', 'item' => 'item', 'text' => 'new', 'confirmed_at' => '2026-12-23T00:00:00Z', 'withdrawn_at' => '2026-12-23T01:00:00Z' }
+          ])
+        end
+        abort unless Yarukoto::Talk.overview.dig('item', :conclusion, 'text') == 'new'
+        abort if Yarukoto::Talk.confirmed?('item', 'old ^111111111111')
+        abort if Yarukoto::Talk.confirmed?('item', 'new ^222222222222')
+      RUBY
+      _, err, status = Open3.capture3(@env.merge('YARUKOTO_STATE' => dir), RbConfig.ruby, '-r', @cli, '-r', File.join(File.dirname(@cli), 'yarukoto_talk'), '-e', code)
+      assert status.success?, err
+    end
+  end
+
+  def test_asks_count_and_json_are_exclusive
+    assert_equal "返事待ち 1 件\n", success('asks', '--count')
+    assert_includes refused('asks', '--count', '--json'), 'cannot be combined'
+  end
+
+  def test_reopening_starts_with_unanswered_item
+    second = make_item(2)
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('done'))
+    File.write("#{@root}/blocks/#{talks.first['block']}", 'gone')
+    open_item(second)
+    success('talk', 'next', env: { 'YARUKOTO_TALK' => talks.last['id'] })
+    assert_equal second, talks.last.dig('current', 'item')
+    refute_includes JSON.parse(success('asks', '--json'))['asks'].map { |r| r['id'] }, @id
   end
 end
