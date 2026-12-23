@@ -31,14 +31,14 @@ Three skills work together to turn to-do items into reviewed commits.
 ```
 asonas / Muse / any Rex pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
                                          \--one-line notice--> oyakata (parent session, /loop)
-oyakata --muse-task start--> herdr-lead (Claude lead, own Rex session) --rex split--> Codex coder
+oyakata --muse-task start--> herdr-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder
 herdr-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
 - `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals. The parent session places each one on a value x required-judgment matrix and either accepts it or asks asonas.
 - `owner: asonas` marks tasks for asonas to do personally; oyakata leaves them to asonas. `yarukoto things-sync` syncs these tasks with Things 3 only for this machine's assigned areas.
 - `oyakata` is a Claude Code session that asonas runs through `/loop`. Each call is one round: it hands repository tasks to leads, answers read-only tasks itself, and records results on the items. Notices make a long loop interval sufficient.
-- All of it runs in Rex. Start the parent with `rex new oyakata -c ~ -- claude "/loop 30m /asonas:oyakata"` and open the `oyakata` session. Each lead is a Rex session named after it, with its coders as panes, so the session picker shows which ones are done or blocked.
+- All of it runs in Rex. Start the parent with `rex new oyakata -c ~ -- claude "/loop 30m /asonas:oyakata"` and open the `oyakata` session. Each lead is a tab in that session, labeled with the title the parent gave it and with its coders as panes, so the sidebar lists the leads under `oyakata`. Without a running parent, a lead gets a Rex session of its own.
 - Notices go to an inbox file that the parent waits on, not to its pane, so they cannot be mixed into text asonas is typing.
 - Items reach every machine through Obsidian Sync, so any machine may add them, and item IDs carry the machine name.
 - Items belong to an area, `work` or `personal`, and each area has one `oyakata` on the machine that holds its repositories, registered with `yarukoto parent --claim --area`. Two parents of one area would pick up the same task before Sync shows the other's claim.

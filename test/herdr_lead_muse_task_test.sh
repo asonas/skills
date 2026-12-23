@@ -15,15 +15,23 @@ printf '%s\0' "$@" >> "$FAKE_REX_LOG"; printf '\n' >> "$FAKE_REX_LOG"
 [ -z "${FAKE_REX_DOWN:-}" ] || exit 1
 # Rex finds a pane only in the session it is told to look in.
 case "$1 $2" in
-    new*|kill*) ;;
+    new*|kill*|api*|session*|window*) ;;
     *) [[ " $* " == *" -s block:"* ]] || exit 3 ;;
 esac
 case "$1 $2 ${7:-}" in
+    "api call"*)
+          if [ -n "${FAKE_RESOLVE:-}" ]; then echo "$FAKE_RESOLVE"; exit; fi
+          printf '%s' "$4" | jq --arg state "${FAKE_REX_STATE-done}" '{results: [.queries[] | {query:., status:(if $state == "gone" then "not_found" else "resolved" end), target:{session_id:"session:s9",window_id:"window:w9",block_id:.}}]}' ;;
+    "session inspect"*)
+          if [ -n "${FAKE_INSPECT:-}" ]; then echo "$FAKE_INSPECT"; else echo '{"session_id":"session:s9"}'; fi ;;
+    "window new"*)
+          [ -z "${FAKE_WINDOW_FAIL:-}" ] || exit "$FAKE_WINDOW_FAIL"
+          echo '{"window_id":"window:w9","block_ids":["block:b9"]}' ;;
     new*) [ -z "${FAKE_REX_NEW_FAIL:-}" ] || { echo 'Error: no'; exit 1; }
           if [ "${FAKE_RESULT_BODY+x}" = x ]; then
               printf '%s\n' "$FAKE_RESULT_BODY" > "$MUSE_TASK_STATE/$2/result.md"
           fi
-          echo '{"session_id":"session:s9","initial_windows":[{"block_ids":["block:b9"]}]}' ;;
+          echo '{"session_id":"session:s9","initial_windows":[{"window_id":"window:w9","block_ids":["block:b9"]}]}' ;;
     "block call program_status")
           case "${FAKE_REX_STATE-done}" in
               gone) exit 3 ;;
@@ -52,7 +60,7 @@ name="$(printf '%s\n' "$out" | sed -n 's/^name: //p')"
 printf '%s\n' "$out" | grep -qx "session: $name" || fail "session not reported"
 
 launch="$(tr "\0" " " < "$tmp/rex.log")"
-for want in "new $name -c $tmp/repos/github.com/acme/widget --json --" \
+for want in "new $name --window $name -c $tmp/repos/github.com/acme/widget --json --" \
     "claude --permission-mode auto" "$root/skills/herdr-lead/SKILL.md" \
     "Result file: $tmp/state/$name/result.md" "Fix the typo in README"; do
     [[ "$launch" == *"$want"* ]] || fail "launch lacks: $want"
@@ -287,4 +295,188 @@ FAKE_REX_STATE=gone "$script" close "$task" > /dev/null || fail "close of a gone
 "$script" release "$task" > /dev/null || fail "second release"
 "$script" say "$task" "Use option C" > /dev/null || fail "say after release"
 [ "$(typed)" = "$((before + 2))" ] || fail "say after release did not send"
+export MUSE_TASK_STATE="$tmp/tab-state"
+mkdir -p "$MUSE_TASK_STATE"
+echo block:parent > "$MUSE_TASK_STATE/parent"
+: > "$tmp/rex.log"
+out="$("$script" start --title $'  Read\ncode\t ' widget x)"
+tab="$(printf '%s\n' "$out" | sed -n 's/^name: //p')"
+[ "$(cat "$MUSE_TASK_STATE/$tab/title")" = 'Read code' ] || fail "normalized title"
+tr '\0' ' ' < "$tmp/rex.log" > "$tmp/actual"
+grep -q 'window new -s block:parent Read code .*--focus=false' "$tmp/actual" || fail "parent tab launch"
+grep -q 'claude --permission-mode auto -n Read code' "$tmp/actual" || fail "claude title"
+if grep -q '^new ' "$tmp/actual"; then fail "tab made a session"; fi
+[ "$("$script" ls | cut -f6)" = 'Read code' ] || fail "title column"
+"$script" ls --json | jq -e '.[0].title == "Read code"' > /dev/null || fail "JSON title"
+"$script" report "$tab" --doing reading > /dev/null
+"$script" notify "$tab"
+"$script" inbox | grep -q "$tab finished" || fail "title changed identifier"
+for args in blank missing; do
+    if [ "$args" = blank ]; then
+        if "$script" start widget x --title '   ' > /dev/null 2>&1; then fail "blank title"; fi
+    else
+        if "$script" start widget x --title > /dev/null 2>&1; then fail "missing title"; else
+            [ "$?" = 2 ] || fail "missing title usage status"
+        fi
+    fi
+done
+before="$(find "$MUSE_TASK_STATE" -name meta | wc -l)"
+if FAKE_WINDOW_FAIL=1 "$script" start widget x > /dev/null 2>&1; then fail "window failure accepted"; fi
+[ "$(find "$MUSE_TASK_STATE" -name meta | wc -l)" = "$before" ] || fail "window failure left folder"
+FAKE_WINDOW_FAIL=3 "$script" start widget x > /dev/null || fail "gone parent fallback"
+if "$script" close "$tab" > /dev/null 2>&1; then fail "shared parent tab closed"; fi
+export FAKE_RESOLVE='{"results":[{"query":"block:b9","status":"resolved","target":{"session_id":"session:moved","window_id":"window:moved"}},{"query":"window:w9","status":"not_found"}]}'
+# Use a record without neighbors to isolate the moved tab.
+command rm "$MUSE_TASK_STATE/parent"
+for d in "$MUSE_TASK_STATE"/*/; do
+    [ "$(basename "$d")" = "$tab" ] || command rm -rf "$d"
+done
+: > "$tmp/rex.log"
+"$script" close "$tab" > /dev/null || fail "moved tab close"
+tr '\0' ' ' < "$tmp/rex.log" | grep -q 'window close window:moved -s session:moved' || fail "current session not used"
+if grep -a -q '^kill' "$tmp/rex.log"; then fail "tab lead killed session"; fi
+unset FAKE_RESOLVE
+FAKE_REX_STATE=working "$script" run widget x --title Run 0 | grep -q '^still working' || fail "run title and seconds"
+
+export MUSE_TASK_STATE="$tmp/close-state"
+mkdir -p "$MUSE_TASK_STATE/lead-fixture"
+echo repo=fixture > "$MUSE_TASK_STATE/lead-fixture/meta"
+record="$MUSE_TASK_STATE/lead-fixture/launch.json"
+echo '{"window_id":"window:w9","block_ids":["block:b9"]}' > "$record"
+export FAKE_RESOLVE='{"results":[{"query":"block:b9","status":"not_found"},{"query":"window:w9","status":"resolved","target":{"session_id":"session:current","window_id":"window:w9"}}]}'
+: > "$tmp/rex.log"
+"$script" close lead-fixture > /dev/null || fail "gone pane with surviving tab"
+tr '\0' ' ' < "$tmp/rex.log" | grep -q 'window close window:w9 -s session:current' || fail "surviving tab not closed"
+export FAKE_RESOLVE='{"results":[{"query":"block:b9","status":"resolved","target":{"session_id":"session:detached"}},{"query":"window:w9","status":"resolved","target":{"session_id":"session:current","window_id":"window:w9"}}]}'
+: > "$tmp/rex.log"
+"$script" close lead-fixture > /dev/null || fail "detached pane close"
+tr '\0' ' ' < "$tmp/rex.log" | grep -q 'block close block:b9' || fail "detached pane left open"
+for response in '{}' '{"results":[]}' '{"results":[{"query":"block:b9","status":"ambiguous"}]}'; do
+    if FAKE_RESOLVE="$response" "$script" close lead-fixture > /dev/null 2>&1; then fail "unusable resolution accepted"; fi
+done
+unset FAKE_RESOLVE
+echo '{"session_id":"session:s9","initial_windows":[{"window_id":"window:w9","block_ids":["block:b9"]}]}' > "$record"
+: > "$tmp/rex.log"
+FAKE_INSPECT='{"session_id":"session:s9","windows":[{}]}' "$script" close lead-fixture > /dev/null 2>&1 || fail "nonempty old session"
+if FAKE_INSPECT='{}' "$script" close lead-fixture > /dev/null 2>&1; then fail "unusable inspection accepted"; fi
+if grep -a -q '^kill' "$tmp/rex.log"; then fail "nonempty session killed"; fi
+echo '{"address":"t5d"}' > "$record"
+: > "$tmp/rex.log"
+"$script" close lead-fixture > /dev/null || fail "Herdr record"
+if [ -s "$tmp/rex.log" ]; then fail "Herdr record touched Rex"; fi
+# Stateful Rex keeps moved windows and neighboring panes observable.
+mkdir -p "$tmp/stateful-bin"
+cat > "$tmp/stateful-bin/rex" <<'EOF'
+#!/usr/bin/env ruby
+require 'json'
+file = ENV.fetch('REX_ROWS')
+sessions_file = ENV.fetch('REX_SESSIONS')
+rows = File.readlines(file, chomp: true).map(&:split)
+sessions = File.readlines(sessions_file, chomp: true)
+a = ARGV
+opt = ->(flag) { i = a.index(flag); i && a[i + 1] }
+case a[0, 2]
+when ['window', 'new'], ['new', a[1]]
+  id = File.read(ENV.fetch('REX_COUNTER')).to_i + 1
+  File.write(ENV.fetch('REX_COUNTER'), id.to_s)
+  if a[0] == 'window'
+    parent = rows.find { |r| r[2] == opt.call('-s') }
+    exit 3 unless parent
+    session = parent[0]
+  else
+    session = "session:#{id}"
+    sessions << session
+  end
+  window, block = "window:#{id}", "block:#{id}"
+  rows << [session, window, block]
+  record = {'window_id' => window, 'block_ids' => [block]}
+  puts JSON.generate(a[0] == 'new' ? {'session_id' => session, 'initial_windows' => [record]} : record)
+when ['api', 'call']
+  puts JSON.generate(results: JSON.parse(a[3])['queries'].map { |q|
+    r = rows.find { |row| row.include?(q) }
+    r ? {query: q, status: 'resolved', target: {session_id: r[0], window_id: r[1], block_id: r[2]}} : {query: q, status: 'not_found'}
+  })
+when ['window', 'close']
+  exit 3 unless rows.any? { |r| r[0] == opt.call('-s') && r[1] == a[2] }
+  rows.reject! { |r| r[0] == opt.call('-s') && r[1] == a[2] }
+when ['session', 'inspect']
+  exit 3 unless sessions.include?(a[2])
+  windows = rows.select { |r| r[0] == a[2] }.map { |r| {window_id: r[1]} }.uniq
+  puts JSON.generate({session_id: a[2]}.merge(windows.empty? ? {} : {windows: windows}))
+when ['kill', a[1]]
+  sessions.delete(a[1])
+  rows.reject! { |r| r[0] == a[1] }
+when ['block', 'call']
+  exit 3 unless rows.any? { |r| r[2] == opt.call('-b') }
+  puts JSON.generate(records: [{state: 'done'}])
+when ['send', a[1]], ['send-key', a[1]]
+  exit 3 unless rows.any? { |r| r[2] == opt.call('-b') }
+  File.open(ENV.fetch('FAKE_REX_LOG'), 'a') { |f| f.puts a.join(' ') }
+else
+  abort "unsupported fake call: #{a.inspect}"
+end
+File.write(file, rows.map { |r| r.join(' ') + "\n" }.join)
+File.write(sessions_file, sessions.map { |s| s + "\n" }.join)
+EOF
+chmod +x "$tmp/stateful-bin/rex"
+export PATH="$tmp/stateful-bin:$PATH" MUSE_TASK_STATE="$tmp/stateful-tasks"
+export REX_ROWS="$tmp/rows" REX_SESSIONS="$tmp/sessions" REX_COUNTER="$tmp/counter"
+mkdir -p "$MUSE_TASK_STATE"
+echo 'session:parent window:parent block:parent' > "$REX_ROWS"
+echo session:parent > "$REX_SESSIONS"
+echo 0 > "$REX_COUNTER"
+echo block:parent > "$MUSE_TASK_STATE/parent"
+start_task() {
+    local output
+    output="$("$script" start widget x "$@")" || return $?
+    printf '%s\n' "$output" | sed -n 's/^name: //p'
+}
+first="$(start_task)"; second="$(start_task)"
+echo 'session:parent window:1 block:coder' >> "$REX_ROWS"
+: > "$FAKE_REX_LOG"
+"$script" say "$first" hello > /dev/null
+grep -q 'send -s block:1 -b block:1 ' "$FAKE_REX_LOG" || fail "stateful say target"
+[ "$(wc -l < "$FAKE_REX_LOG" | tr -d ' ')" = 2 ] || fail "stateful say touched neighbors"
+"$script" close "$first" > /dev/null
+printf '%s\n' 'session:parent window:parent block:parent' 'session:parent window:2 block:2' > "$tmp/expected"
+cmp "$REX_ROWS" "$tmp/expected" || fail "close left wrong panes"
+sed 's/session:parent window:2/session:moved window:2/' "$REX_ROWS" > "$tmp/moved"
+command mv "$tmp/moved" "$REX_ROWS"
+echo 'session:moved window:other block:other' >> "$REX_ROWS"
+echo session:moved >> "$REX_SESSIONS"
+"$script" close "$second" > /dev/null
+grep -q 'window:other' "$REX_ROWS" || fail "moved neighbor removed"
+if grep -q 'window:2' "$REX_ROWS"; then fail "moved window survived"; fi
+command rm "$MUSE_TASK_STATE/parent"
+old="$(start_task)"
+"$script" close "$old" > /dev/null
+if grep -q 'session:3' "$REX_SESSIONS"; then fail "empty old session survived"; fi
+old="$(start_task)"
+sed 's/session:4 window:4/session:parent window:4/' "$REX_ROWS" > "$tmp/moved"
+command mv "$tmp/moved" "$REX_ROWS"
+"$script" close "$old" > /dev/null
+if grep -q 'session:4' "$REX_SESSIONS"; then fail "moved old empty session survived"; fi
+grep -q 'block:parent' "$REX_ROWS" || fail "parent removed"
+old="$(start_task)"
+echo 'session:5 window:parent2 block:parent2' >> "$REX_ROWS"
+"$script" close "$old" > /dev/null
+grep -q 'session:5' "$REX_SESSIONS" || fail "occupied old session killed"
+echo block:parent > "$MUSE_TASK_STATE/parent"
+first="$(start_task)"; second="$(start_task)"
+sed 's/window:7 block:7/window:6 block:7/' "$REX_ROWS" > "$tmp/moved"
+command mv "$tmp/moved" "$REX_ROWS"
+command cp "$REX_ROWS" "$tmp/before"
+if "$script" close "$first" > /dev/null 2>&1; then fail "shared lead window closed"; fi
+cmp "$REX_ROWS" "$tmp/before" || fail "refused close changed panes"
+for verb in start run; do
+    if "$script" "$verb" > /dev/null 2>&1; then fail "empty $verb"; else
+        [ "$?" = 2 ] || fail "empty $verb usage status"
+    fi
+done
+japanese="$(printf 'あ%.0s' {1..50})"
+LC_ALL=C start_task --title "$japanese" > /dev/null || fail "Japanese title"
+too_long="$(printf 'あ%.0s' {1..129})"
+if LC_ALL=C start_task --title "$too_long" > /dev/null 2>&1; then fail "long Japanese title"; fi
+command rm "$MUSE_TASK_STATE/$first/launch.json"
+"$script" close "$first" > /dev/null || fail "missing launch record"
 echo ok
