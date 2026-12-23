@@ -43,8 +43,8 @@ module Yarukoto
   SKILL_DIR = File.expand_path('..', __dir__)
   # Entries by these sources ask or answer. agent, herdr and watch entries are
   # reports, so they do not change whose turn it is.
-  SPOKEN_ENTRY = /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (asonas|muse|oyakata): (.*)$/
-  ANSWERERS = %w[asonas muse].freeze
+  SPOKEN_ENTRY = /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (asonas|muse|oyakata|talk): (.*)$/
+  ANSWERERS = %w[asonas muse talk].freeze
   GONE_STATES = %w[unlisted exited gone].freeze
   LEAD_STALE_AFTER = 2 * 60 * 60
   WAITING_STALE_AFTER = 3 * 24 * 60 * 60
@@ -494,7 +494,7 @@ module Yarukoto
     record_note(id, text, from)
   end
 
-  def record_note(id, text, from, waking: false)
+  def record_note(id, text, from, waking: false, out: $stdout)
     data = nil
     locked do
       data, body = load(id)
@@ -511,7 +511,7 @@ module Yarukoto
       data['updated'] = now
       write(id, data, "#{body.chomp}\n#{entry}")
     end
-    puts "#{id}: noted"
+    out&.puts "#{id}: noted"
     nudge('note', id, data.merge('from' => from))
   end
 
@@ -1146,8 +1146,16 @@ module Yarukoto
   end
 
   # [source, first line] of the latest entry that asks or answers.
-  def last_spoken(body)
-    body.split(NOTES_LINE, 2)[1].to_s.scan(SPOKEN_ENTRY).last || [nil, '']
+  def last_spoken(body, id)
+    body.split(NOTES_LINE, 2)[1].to_s.scan(SPOKEN_ENTRY).reverse_each do |speaker, text|
+      if speaker == 'talk'
+        # Synced talk notes count only when this machine confirmed their text.
+        require_relative 'yarukoto_talk'
+        next unless Talk.confirmed?(id, text)
+      end
+      return [speaker, text]
+    end
+    [nil, '']
   end
 
   # A doing or waiting task oyakata answers for, seen next to its lead. state
@@ -1226,6 +1234,8 @@ module Yarukoto
   end
 
   def flag_rows(items)
+    require_relative 'yarukoto_talk'
+    overview = Talk.overview
     known = leads
     time = current_time
     repeated = duplicates(items)
@@ -1235,9 +1245,14 @@ module Yarukoto
         name = data['lead'].to_s
         lead = known && known[name]
         state = lead ? lead['state'] : ('unlisted' if known && !name.empty?)
-        task = FlagTask.new(data, name, lead, state, last_spoken(body).first, time)
+        task = FlagTask.new(data, name, lead, state, last_spoken(body, data['id']).first, time)
         found = checks.filter_map { |flag, check| (detail = check.call(task)) && [flag, detail] }
       end
+      if !%w[done dropped].include?(data['status']) && overview.dig(id, :conclusion) && !overview.dig(id, :conclusion, 'received_at')
+        found.reject! { |flag, _| flag == 'answered' }
+        found << ['concluded', "asonas confirmed a conclusion at #{overview.dig(id, :conclusion, 'confirmed_at')}"]
+      end
+      found.reject! { |flag, _| flag == 'waiting-stale' } if overview.dig(id, :talking)
       found << ['duplicate', repeated[id]] if repeated[id]
       found.map { |flag, detail| { 'flag' => flag, 'id' => id, 'title' => data['title'], 'detail' => detail } }
     end
@@ -1249,7 +1264,7 @@ module Yarukoto
 
     case data['status']
     when 'waiting'
-      speaker, text = last_spoken(body)
+      speaker, text = last_spoken(body, data['id'])
       [text.strip, nil] unless ANSWERERS.include?(speaker)
     when 'doing'
       needs = known&.dig(data['lead'].to_s, 'needs').to_s
@@ -1302,6 +1317,8 @@ module Yarukoto
   end
 
   def asks(argv)
+    require_relative 'yarukoto_talk'
+    overview = Talk.overview
     areas, json = report_options(argv, 'asks')
     rows = []
     proposals = 0
@@ -1313,6 +1330,7 @@ module Yarukoto
         items = scoped_items(my_areas)
         open = items.filter_map do |id, data, body|
           question, lead = open_question(data, body, known)
+          next if question && overview.dig(id, :conclusion) && !overview.dig(id, :conclusion, 'received_at')
           [id, data, question, lead] if question
         end
         held = known ? [] : items.filter_map { |id, data, _| id if data['status'] == 'doing' }
@@ -1320,14 +1338,14 @@ module Yarukoto
         rows = open.filter_map do |id, data, question, lead|
           next unless areas.include?(handling_area(data))
 
-          { 'number' => numbers[id], 'id' => id, 'title' => data['title'], 'question' => question, 'lead' => lead }
+          { 'number' => numbers[id], 'id' => id, 'title' => data['title'], 'question' => question, 'lead' => lead, 'talking' => !!overview.dig(id, :talking) }
         end.sort_by { |row| row['number'] }
         proposals = items.count { |_, data, _| data['status'] == 'proposed' && areas.include?(handling_area(data)) }
       end
     end
     return puts(JSON.pretty_generate('asks' => rows, 'proposals' => proposals)) if json
 
-    rows.each { |row| puts tsv(row.values_at('number', 'id', 'title', 'question') + [row['lead']].compact) }
+    rows.each { |row| puts tsv(row.values_at('number', 'id', 'title', 'question') + [row['lead'], ('talking' if row['talking'])].compact) }
     puts "proposals: #{proposals}" if proposals.positive?
   end
 
@@ -1338,6 +1356,11 @@ module Yarukoto
                    [--owner asonas] [--body TEXT|-] <title>
       yarukoto ls [--kind K] [--area a1,a2] [--status s1,s2] [--all] [--json]
       yarukoto show <id>
+      yarukoto talk <id|number|#number> [--fresh]
+      yarukoto talk draft [--permit "OP OWNER/REPO BRANCH"]... <text|->
+      yarukoto talk result <id>
+      yarukoto talk use <id> --permit "OP OWNER/REPO BRANCH"
+      yarukoto talk hook <start|guard|draft|prompt>  internal
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto snooze <id> [--at WHEN] [--mail QUERY] [--calendar QUERY] [--slack URL_OR_QUERY] [--note TEXT]
@@ -1361,7 +1384,8 @@ module Yarukoto
 
     flags and asks cover the items of this machine's areas and are tab-separated.
     flags: flag, id, title, detail. Flags are no-lead, lead-gone, lead-stopped,
-    lead-stale, answered, waiting-stale and duplicate.
+    lead-stale, answered, waiting-stale, concluded and duplicate.
+    concluded means an unreceived confirmed conclusion. asks appends talking while a discussion pane is active.
     asks: number, id, title, question, lead (only for a lead's question), then
     "proposals: K" when items are proposed. A number stays with its item while the
     question is open.
@@ -1392,7 +1416,13 @@ module Yarukoto
 
   def main(argv)
     command, *rest = argv.map { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
+    if ENV['YARUKOTO_TALK'] && !(%w[show ls asks flags help --help -h].include?(command) || (command == 'talk' && %w[draft result hook].include?(rest.first)))
+      raise Error, 'this pane only discusses its item'
+    end
     case command
+    when 'talk'
+      require_relative 'yarukoto_talk'
+      Talk.run(rest)
     when 'add' then add(rest)
     when 'ls' then list(rest)
     when 'show' then show(rest)

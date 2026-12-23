@@ -47,7 +47,8 @@ herdr-lead --muse-task notify--> oyakata --> results written back to the item
 - `yarukoto intake`, run hourly by `yarukoto watch`, proposes new requests for asonas from Jira, Slack and esa. A read-only Claude finds them, and the script drops links it did not really read and merges what an open item already covers. Because other people wrote the text, oyakata never accepts these without asking asonas.
 - `yarukoto flags` compares items with the leads that are really running, so a stalled or orphaned task does not depend on the parent's memory. `yarukoto asks` numbers the questions waiting for asonas and keeps each number until it is answered. The board shows the same questions in their own lane and only reads the numbers.
 - asonas may talk to a lead directly in its terminal. The lead runs `muse-task take`, and the parent can neither message nor close it until `muse-task release`. Leads record what they are doing with `muse-task report`.
-- Nothing pushes, opens pull requests or writes to outside services because of an item. Those need asonas's direct instruction in the parent session's terminal.
+- `yarukoto talk <number>` opens a pane beside the parent for one waiting question. It forks the parent's Claude Code conversation (`--fresh` starts from the item alone), and only a conclusion returns to the item. asonas confirms the conclusion by typing the code the terminal shows; a Claude Code hook, not the model, records it.
+- Nothing pushes, opens pull requests or writes to outside services because of an item. Those need asonas's direct instruction in the parent session's terminal. The one exception is a push or pull request permit confirmed in a `yarukoto talk` pane: it names the operation, repository and branch, is checked against a ledger on the same machine, and works once. The ledger does not protect against a program running as the same user, which could edit it or type into the pane.
 - To call `yarukoto` from shells outside the plugin, such as Muse over SSH, link the script from this clone: `ln -s ~/ghq/github.com/asonas/skills/skills/yarukoto/scripts/yarukoto ~/.local/bin/yarukoto`.
 - `meet-notes-sync` saves Google Meet "Notes by Gemini" documents into the Vault from a weekday LaunchAgent, archives the mails it saved, and adds proposals for asonas's own follow-ups. Proposals start as `proposed` like any agent addition.
 - `people-graph` writes one Vault note per coworker, team and recurring meeting from Calendar, Slack and esa on weekday mornings, linked so Obsidian's Graph View shows asonas's work relationships. It writes only facts and never touches text outside its generated block.
@@ -73,6 +74,7 @@ mise exec -- ruby test/meet_notes_sync_test.rb
 mise exec -- ruby test/yarukoto_test.rb
 mise exec -- ruby test/yarukoto_board_test.rb
 mise exec -- ruby test/yarukoto_watch_test.rb
+mise exec -- ruby test/yarukoto_talk_test.rb
 ```
 
 Tests use synthetic fixtures and temporary directories, not the personal Vault. Validate skill metadata and inspect references before publishing, and check the manifests with `claude plugin validate .`.

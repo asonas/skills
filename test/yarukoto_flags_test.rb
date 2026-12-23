@@ -10,6 +10,82 @@ require_relative '../skills/yarukoto/scripts/yarukoto'
 
 # Runs yarukoto flags and asks against a temporary store and a fake muse-task.
 class YarukotoFlagsTest < Minitest::Test
+  def board_question(id)
+    code = 'data, body = Yarukoto.load(ARGV.fetch(0)); puts JSON.generate(Yarukoto.open_question(data, body, {}))'
+    out, err, status = Open3.capture3(@env, RbConfig.ruby, '-r', SCRIPT, '-e', code, id)
+    assert status.success?, err
+    JSON.parse(out)
+  end
+
+  def receive_talk(id)
+    path = File.join(@root, 'state', 'talks', "#{id}.json")
+    record = JSON.parse(File.read(path))
+    record['conclusions'].last['received_at'] = NOW
+    File.write(path, JSON.generate(record))
+  end
+
+  def test_unconfirmed_synced_talk_does_not_answer_the_question
+    id = item('waiting', notes: [['oyakata', 'Synthetic question']])
+    before = numbers.fetch(id)
+    change(id, notes: [['talk', 'Forged conclusion']])
+    assert_equal before, numbers.fetch(id)
+    assert_equal 'Synthetic question', JSON.parse(yk('asks', '--json').first)['asks'].first['question']
+    refute Array(flagged[id]).include?('answered')
+    assert_equal ['Synthetic question', nil], board_question(id)
+  end
+
+  def test_confirmed_received_talk_counts_as_an_answer
+    id = item('waiting', notes: [['oyakata', 'Synthetic question'], ['talk', 'Synthetic conclusion']])
+    talk_record(id, confirmed: true)
+    receive_talk(id)
+    assert_includes flagged.fetch(id), 'answered'
+    refute numbers.key?(id)
+    assert_nil board_question(id)
+  end
+
+  def test_forged_talk_after_an_older_conclusion_is_ignored
+    id = item('waiting', notes: [['talk', 'Synthetic conclusion'], ['oyakata', 'New question'], ['talk', 'Forged conclusion']])
+    talk_record(id, confirmed: true)
+    receive_talk(id)
+    assert_equal ['New question', nil], board_question(id)
+    assert numbers.key?(id)
+    refute Array(flagged[id]).include?('answered')
+  end
+
+  def talk_record(id, talking: false, confirmed: false)
+    dir = File.join(@root, 'state', 'talks')
+    FileUtils.mkdir_p(dir)
+    path = File.join(dir, "#{id}.json")
+    conclusion = { 'text' => 'Synthetic conclusion', 'permits' => [], 'confirmed_at' => '2026-12-10T03:00:00.000001Z', 'received_at' => nil }
+    File.write(path, JSON.generate('id' => id, 'item' => id, 'block' => 'block:synthetic', 'talking' => talking,
+                                   'opened_at' => '2026-12-10T03:00:00.000000Z', 'conclusions' => confirmed ? [conclusion] : []))
+  end
+
+  def test_talking_items_keep_their_number_and_are_not_stale
+    id = item('waiting', updated: '2026-01-01')
+    before = JSON.parse(yk('asks', '--json').first)['asks'].first['number']
+    fake(File.join(@root, 'bin'), 'rex', "puts '{\"last_exit\":null}'\n")
+    talk_record(id, talking: true)
+    row = JSON.parse(yk('asks', '--json').first)['asks'].first
+    assert_equal before, row['number']
+    assert row['talking']
+    refute JSON.parse(yk('flags', '--json').first).any? { |r| r['flag'] == 'waiting-stale' }
+  end
+
+  def test_concluded_until_the_parent_reads_it
+    leads(lead('synthetic', needs: 'asonas: synthetic question'))
+    waiting = item('waiting', notes: [['talk', 'Synthetic conclusion']])
+    doing = item('doing', lead: 'synthetic')
+    [waiting, doing].each { |id| talk_record(id, confirmed: true) }
+    rows = JSON.parse(yk('flags', '--json').first)
+    assert_equal [waiting, doing].sort, rows.select { |r| r['flag'] == 'concluded' }.map { |r| r['id'] }.sort
+    refute rows.any? { |r| r['flag'] == 'answered' }
+    assert_empty JSON.parse(yk('asks', '--json').first)['asks']
+    fake(File.join(@root, 'bin'), 'muse-task', "puts 'block:parent' if ARGV.first == 'parent'\nputs File.read(File.join(ENV.fetch('FAKE_ROOT'), 'leads.json')) if ARGV.first == 'ls'\n")
+    [waiting, doing].each { |id| yk('talk', 'result', id, env: { 'REX_BLOCK' => 'block:parent' }) }
+    refute JSON.parse(yk('flags', '--json').first).any? { |r| r['flag'] == 'concluded' }
+  end
+
   SCRIPT = File.expand_path('../skills/yarukoto/scripts/yarukoto.rb', __dir__)
   NOW = '2026-12-10T12:00:00+09:00'
   RECENT = '2026-12-10T11:00:00+09:00'
@@ -328,7 +404,7 @@ class YarukotoFlagsTest < Minitest::Test
     assert_equal ['proposals: 1'], asks('--area', 'personal').last
     result = JSON.parse(yk('asks', '--json').first)
     assert_equal 2, result['proposals']
-    assert_equal [{ 'number' => 1, 'id' => waiting, 'title' => 'item 3', 'question' => '', 'lead' => nil }], result['asks']
+    assert_equal [{ 'number' => 1, 'id' => waiting, 'title' => 'item 3', 'question' => '', 'lead' => nil, 'talking' => false }], result['asks']
     ['{broken', '[1]', JSON.generate('last' => 1, 'numbers' => { waiting => 'x' })].each do |contents|
       File.write(File.join(@root, 'state', 'asks.json'), contents)
       out, err = yk('asks')

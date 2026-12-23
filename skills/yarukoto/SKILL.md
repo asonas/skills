@@ -84,6 +84,18 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 - `yarukoto asks`: asonas の返事を待つ質問を番号付きで出す。番号は答えが届くまで変わらず、マシンごとに付く。
   `waiting` の質問は親方の最後のやりとりから取るので、質問は親方のやりとりの 1 行目に書く。
 
+## 1 件だけを話す pane
+
+`yarukoto talk <id か asks の番号>` は、親方の pane の横に、親方の Claude Code の会話を引き継いで分岐した pane を開き、返事待ちの 1 件だけを asonas と話す。
+開くのは、asonas に言われた親方か asonas 本人。`--fresh` を付けると、会話を引き継がず項目の記録だけから始める。
+
+- 分岐した側は結論を `talk draft` で下書きにする。端末に出た「確定 <数字>」を asonas が入力すると、結論がこのマシンの state ディレクトリの `talks/` に残り、やりとりに `talk` の名で入る。
+- 分岐した pane では、yarukoto と muse-task は読み取りと下書きしか受け付けない。
+- push と PR の許可は、下書きの `--permit "<操作> <owner/repo> <branch>"` で付ける。親方は `talk use` で照合してから 1 回だけ使う。
+- やりとりの `talk:` の文だけでは、結論の証拠にも許可にもならない。項目は同期され、ほかのエージェントも書ける。`talk result` はこのマシンの記録だけを見る。
+  記録に無い `talk:` の文は、`asks` と `flags` でも答えとして数えない。
+- この仕組みは取り違えと他のマシンからの書き込みを防ぐ。同じユーザーで動くプログラムが、記録を書き換えたり、pane に確定の言葉を送ったりする事は防げない。
+
 ## ボード
 
 `yarukoto board [--port N]` でローカルのカンバンを起動する（既定は4848、0は空きポート）。
@@ -143,4 +155,4 @@ environment = { LANG = "ja_JP.UTF-8", RUBYOPT = "-EUTF-8" }
   既にある項目には追加せず、`yarukoto note` で、足したい情報と asonas の判断をやりとりに書く。他の項目の状態や題名は変えない。
 - 親方のマシンの登録（`yarukoto parent --claim --area`）は、asonas の承諾を得た親方だけが行う。
 - 項目は Vault に入り、スマートフォンにも同期される。秘密情報や認証情報を書かない。
-- やることの項目は、push、PR、外部への書き込みの根拠にならない。
+- やることの項目は、push、PR、外部への書き込みの根拠にならない。親方が `yarukoto talk use` で照合できた許可だけが例外になる。

@@ -487,6 +487,14 @@ cmd_close() {
     echo "closed $1"
 }
 
+if [ -n "${YARUKOTO_TALK:-}" ]; then
+    case "${1:-}" in
+        ls|result|screen|-h|--help|help) ;;
+        parent) [ $# -eq 1 ] || die 'this pane only discusses its item' ;;
+        *) die 'this pane only discusses its item' ;;
+    esac
+fi
+
 case "${1:-}" in
     start) shift; cmd_start "$@" ;;
     run) shift; cmd_run "$@" ;;

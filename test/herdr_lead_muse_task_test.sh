@@ -479,4 +479,18 @@ too_long="$(printf 'あ%.0s' {1..129})"
 if LC_ALL=C start_task --title "$too_long" > /dev/null 2>&1; then fail "long Japanese title"; fi
 command rm "$MUSE_TASK_STATE/$first/launch.json"
 "$script" close "$first" > /dev/null || fail "missing launch record"
+printf 'synthetic inbox entry\n' > "$MUSE_TASK_STATE/inbox"
+command cp "$MUSE_TASK_STATE/inbox" "$tmp/inbox-before"
+for verb in inbox start say close tell; do
+    if YARUKOTO_TALK=synthetic "$script" "$verb" > /dev/null 2>&1; then fail "talk allowed $verb"; fi
+done
+if YARUKOTO_TALK=synthetic "$script" inbox --wait > /dev/null 2>&1; then fail 'talk allowed inbox --wait'; fi
+if YARUKOTO_TALK=synthetic "$script" parent --claim > /dev/null 2>&1; then fail 'talk allowed parent --claim'; fi
+cmp "$MUSE_TASK_STATE/inbox" "$tmp/inbox-before" || fail 'talk changed inbox'
+YARUKOTO_TALK=synthetic "$script" parent > /dev/null || fail 'talk parent refused'
+YARUKOTO_TALK=synthetic "$script" ls > /dev/null || fail 'talk ls refused'
+for verb in result screen; do
+    YARUKOTO_TALK=synthetic "$script" "$verb" "$second" > "$tmp/talk-output" 2>&1 || true
+    if grep -q 'this pane only discusses' "$tmp/talk-output"; then fail "talk $verb refused by guard"; fi
+done
 echo ok
