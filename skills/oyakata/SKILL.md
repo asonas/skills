@@ -9,11 +9,11 @@ description: asonas のやること（yarukoto）を見張る親セッション�
 親方は、どのリポジトリで何をするかを決め、リポジトリごとに herdr-lead のリードを起動して作業を渡し、
 結果を確かめて項目に記録する。リポジトリを変更する作業は、親方が自分でせずリードに渡す。
 
-使う道具は 2 つで、使い方はそれぞれ `--help` で確かめる。
+使う道具は 2 つで、使い方はそれぞれ `--help` で確かめる。どちらも、yarukoto スキルの「コマンドの呼び出し方」のとおりに呼ぶ。
 
-- yarukoto: `<このSKILL.mdのフォルダ>/../yarukoto/scripts/yarukoto`。項目の扱いは同じフォルダの SKILL.md に従う。
+- yarukoto: `yarukoto`。項目の扱いは yarukoto スキルに従う。
   親方として書く時は、追加もやりとりも `--from oyakata` を付ける。
-- muse-task: `<このSKILL.mdのフォルダ>/../herdr-lead/scripts/muse-task`。リードの起動と操作、画面の読み取り、知らせの受信箱。リードは 1 件ごとに、この端末と同じ Rex のセッションのタブで動く。
+- muse-task: `muse-task`。リードの起動と操作、画面の読み取り、知らせの受信箱。リードは 1 件ごとに、この端末と同じ Rex のセッションのタブで動く。
 
 ## 動き方
 

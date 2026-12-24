@@ -47,10 +47,13 @@ rex split -b "$REX_BLOCK" --split=below --focus=false --keep-open --label <リ�
 
 ## 今の状態
 
-作業の段階が変わるたびと、止まる前に、`<このSKILL.mdと同じフォルダ>/scripts/muse-task report <自分の名前> --doing "<今していること>"` を実行する。
+作業の段階が変わるたびと、止まる前に、`muse-task report <自分の名前> --doing "<今していること>"` を実行する。
 親方は画面ではなくこの記録を読み、2 時間更新が無いと止まっていると見なす。
 次に動くのが自分以外なら、`--needs "asonas: <してほしいこと>"` か `--needs "<人>: <してほしいこと>"` を付ける。付けずに実行すると消える。
 自分の名前は結果ファイルのパスの親フォルダ名（`lead-...`）。タブに出ているタイトルは名前として使えない。
+
+`muse-task` は、この短い名前のまま、1 回の Bash 呼び出しで単独で実行し、引数にバッククォートと `$(` を入れない。
+ほかの形ではサンドボックスの中で動き、失敗することがある。コマンドが無ければ `mise run agents:update` で作る。
 
 ## asonas が直接話しかけてきたとき
 
@@ -101,5 +104,5 @@ status: done | needs-decision | blocked
 - `blocked`: 環境や権限の問題で進めない。何が起きたかと、試したことを書く。
 
 status が `done`、`needs-decision`、`blocked` のどれであっても、結果ファイルを書き終えたら
-`<このSKILL.mdと同じフォルダ>/scripts/muse-task notify <自分の名前>` を実行してから、そのターンを終える。
+`muse-task notify <自分の名前>` を実行してから、そのターンを終える。
 この知らせは確認の依頼であって承認ではなく、受け取った側は取り込みや push を人間の返事なしに進めない。
