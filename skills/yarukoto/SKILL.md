@@ -38,6 +38,10 @@ Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の 
 `yarukoto watch [--dry-run] [--area A] [--anytime]` は、このマシンが受け持つ area の done・dropped 以外（proposed を含む）を平日9:00〜20:00に見回る。
 URLの見回りは初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。URLの変化では項目の状態は変えない。
 GitHub は gh、Jira・Slack・esa は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
+asonas 本人かエージェントが `yarukoto watch --subscribe URL... [--area A] [--from SOURCE]` で項目に属さない購読を追加する。area は work か personal で、省略できるのはこのマシンの受け持ちが1つの時だけ。
+`yarukoto watch --unsubscribe URL...` で記録を残して解除し、`yarukoto watch --subscriptions [--json]` で一覧を見る。
+購読は `<store_dir>/yarukoto-subscriptions.md` の frontmatter に保存し、受け持つ area の変化を同じファイルの `## やりとり` に記録して親方へ知らせる。項目と同じ URL は一度だけ取得する。
+intake は asonas 宛ての新しい依頼を探して提案にし、購読は決めた URL の変化を項目を作らずに知らせる。
 `--dry-run` は予定の note を表示し、項目・watch.json の更新や親方への通知をしない。`--anytime` は時間制限を外す。
 
 `yarukoto intake [--dry-run]` は、Jira・Slack・esa から asonas への新しい依頼を探して提案にする。`watch` の見回りでも 1 時間に 1 回動く。

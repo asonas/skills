@@ -11,6 +11,7 @@ class YarukotoWatchTest < Minitest::Test
   GH = 'https://github.com/acme/widget/issues/42'
   JIRA = 'https://example.atlassian.net/browse/TEST-12'
   SLACK = 'https://example.slack.com/archives/C123/p1796197320803799'
+  ESA = 'https://example.esa.io/posts/1'
 
   def setup
     @root = Dir.mktmpdir('yarukoto-watch-')
@@ -83,6 +84,100 @@ class YarukotoWatchTest < Minitest::Test
 
   def remote(rows)
     File.write(File.join(@root, 'claude.json'), JSON.generate(rows))
+  end
+
+  def subscriptions
+    Yarukoto.parse(File.read(File.join(@store, 'yarukoto-subscriptions.md')))
+  end
+
+  def test_esa_subscription_uses_current_snapshot
+    run_yk('watch', '--subscribe', ESA)
+    remote([{url: ESA, revision: 1, comment_count: 0}])
+    run_yk('watch')
+    remote([{url: ESA, revision: 2, comment_count: 1}])
+    run_yk('watch')
+    assert_includes subscriptions.last, '記事が更新'
+    assert_includes subscriptions.last, 'コメント（0→1）'
+    assert_includes File.read(File.join(@root, 'muse', 'inbox')), "[yarukoto] subscription #{ESA}"
+  end
+
+  def test_subscription_commands
+    run_yk('watch', '--subscribe', ESA, ESA, '--from', 'asonas')
+    rows, = subscriptions
+    assert_equal 1, rows['subscriptions'].size
+    assert_equal 'work', rows['subscriptions'][0]['area']
+    assert_equal 'asonas', rows['subscriptions'][0]['from']
+    assert_match(/\A\d{4}-.*T/, rows['subscriptions'][0]['added'])
+    run_yk('watch', '--subscribe', ESA, '--area', 'personal')
+    assert_equal rows, subscriptions.first
+    run_yk('watch', '--subscribe', GH, '--area', 'personal', '--from', 'muse', env: {'CLAUDECODE' => '1'})
+    assert_equal 'agent', subscriptions.first['subscriptions'][1]['from']
+    out, = run_yk('watch', '--subscriptions', '--json')
+    assert_equal subscriptions.first['subscriptions'], JSON.parse(out)
+    out, = run_yk('watch', '--subscriptions')
+    assert_includes out, "#{ESA}\twork\tasonas\t"
+    [['--subscribe', 'https://example.com/x'], ['--subscribe', JIRA, '--area', 'bad'],
+     ['--subscribe', JIRA]].each do |args|
+      _, _, status = Open3.capture3(@env.merge('VAULT_HOST' => 'other'), RbConfig.ruby, SCRIPT, 'watch', *args)
+      refute status.success?
+    end
+    path = File.join(@store, 'yarukoto-subscriptions.md')
+    File.open(path, 'a') { |f| f.puts '- old history' }
+    run_yk('watch', '--unsubscribe', ESA)
+    assert_equal [GH], subscriptions.first['subscriptions'].map { |s| s['url'] }
+    assert_includes subscriptions.last, '- old history'
+    _, err = run_yk('watch', '--unsubscribe', ESA)
+    assert_includes err, 'no subscription'
+    run_yk('watch', '--unsubscribe', GH)
+    out, = run_yk('watch', '--subscriptions', '--json')
+    assert_equal [], JSON.parse(out)
+    assert_includes subscriptions.last, '- old history'
+  end
+
+  def test_subscription_watch_shared_items_areas_and_dry_run
+    run_yk('watch', '--subscribe', GH)
+    run_yk('watch', '--subscribe', ESA, '--area', 'personal')
+    run_yk('watch')
+    assert_equal ['gh'], calls
+    original = File.read(File.join(@store, 'yarukoto-subscriptions.md'))
+    saved = state
+    FileUtils.rm_f(File.join(@root, 'muse', 'inbox'))
+    github(count: 1)
+    out, = run_yk('watch', '--dry-run')
+    assert_includes out, "subscription #{GH} widget#42"
+    assert_equal saved, state
+    assert_equal original, File.read(File.join(@store, 'yarukoto-subscriptions.md'))
+    refute File.exist?(File.join(@root, 'muse', 'inbox'))
+    run_yk('watch')
+    assert_includes subscriptions.last, "watch: #{GH} widget#42 に alice がコメント（0→1）"
+    assert_includes File.read(File.join(@root, 'muse', 'inbox')), "[yarukoto] subscription #{GH}"
+    id = create(GH)
+    github(count: 2)
+    run_yk('watch')
+    assert_equal 1, text(id).scan('コメント（1→2）').size
+    assert_equal 1, subscriptions.last.scan('コメント（1→2）').size
+    assert_equal %w[gh gh gh gh], calls
+  end
+
+  def test_subscription_read_and_send_failures
+    create(GH)
+    due = sleeping('at' => '2026-12-03')
+    path = File.join(@store, 'yarukoto-subscriptions.md')
+    File.write(path, 'broken')
+    _, err = run_yk('watch')
+    assert_includes err, 'frontmatter'
+    assert_equal ['gh'], calls
+    assert_equal 'todo', Yarukoto.parse(text(due)).first['status']
+    File.unlink(path)
+    run_yk('watch', '--subscribe', GH)
+    saved = state
+    github(count: 1)
+    fake('fail-muse', "abort 'failed'\n")
+    _, err = run_yk('watch', env: {'YARUKOTO_MUSE_TASK' => File.join(@bin, 'fail-muse')})
+    assert_includes err, 'not notified'
+    refute_equal saved, state
+    run_yk('watch')
+    assert_equal 1, subscriptions.last.scan('コメント（0→1）').size
   end
 
   def sleeping(wake = {}, area: 'work', urls: [], **conditions)
@@ -419,6 +514,23 @@ class YarukotoWatchTest < Minitest::Test
     end
     run_yk('watch', env: { 'YARUKOTO_NOW' => '2026-12-03T20:00:59+09:00' })
     assert_equal ['gh'], calls
+  end
+
+  def test_subscription_note_failure_keeps_previous_snapshot
+    run_yk('watch', '--subscribe', GH)
+    run_yk('watch')
+    saved = state
+    github(count: 1)
+    fake('gh', <<~'RUBY')
+      root = ENV.fetch('FAKE_ROOT')
+      File.write(File.join(root, 'store', 'yarukoto-subscriptions.md'), 'broken')
+      puts File.read(File.join(root, 'gh.json'))
+    RUBY
+    run_yk('watch')
+    assert_equal saved, state
+    assert_includes File.read(File.join(@state, 'watch.log')), 'frontmatter'
+    inbox = File.join(@root, 'muse', 'inbox')
+    refute_includes(File.exist?(inbox) ? File.read(inbox) : '', '[yarukoto] subscription')
   end
 
   def test_note_failure_keeps_previous_snapshot

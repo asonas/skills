@@ -988,6 +988,72 @@ module Yarukoto
     parts.join('、').gsub(/[\r\n]+/, ' ')
   end
 
+  def subscriptions_path
+    File.join(store_dir, 'yarukoto-subscriptions.md')
+  end
+
+  def load_subscriptions
+    return [{ 'subscriptions' => [] }, "\n#{NOTES_HEADING}\n"] unless File.exist?(subscriptions_path)
+
+    data, body = parse(File.read(subscriptions_path))
+    raise Error, 'subscriptions is not an array of mappings' unless data['subscriptions'].is_a?(Array) && data['subscriptions'].all? { |s| s.is_a?(Hash) }
+
+    [data, body]
+  end
+
+  def write_subscriptions(data, body)
+    FileUtils.mkdir_p(store_dir)
+    tmp = "#{subscriptions_path}.#{Process.pid}.tmp"
+    File.write(tmp, "#{YAML.dump(data)}---\n#{body}")
+    File.rename(tmp, subscriptions_path)
+  end
+
+  def watch_subscription_command(opts, urls)
+    locked do
+      data, body = load_subscriptions
+      rows = data.fetch('subscriptions')
+      if opts[:subscriptions]
+        raise Error, 'watch --subscriptions takes no URLs' unless urls.empty?
+
+        puts(opts[:json] ? JSON.generate(rows) : rows.map { |s| s.values_at('url', 'area', 'from', 'added').join("\t") })
+      else
+        raise Error, 'watch subscription command needs URLs' if urls.empty?
+
+        urls = urls.map { |url| watch_url(url) }.uniq
+        if opts[:subscribe]
+          urls.each { |url| raise Error, "unsupported watch URL: #{url}" unless watch_target(url) }
+          area = opts[:area] || (my_areas.first if my_areas.size == 1)
+          raise Error, 'watch --subscribe needs --area (work or personal)' unless AREAS.include?(area)
+
+          from = source(opts[:from])
+          urls.each do |url|
+            rows << { 'url' => url, 'area' => area, 'from' => from, 'added' => now } unless rows.any? { |s| s['url'] == url }
+          end
+        else
+          urls.each do |url|
+            warn("yarukoto: no subscription: #{url}") unless rows.any? { |s| s['url'] == url }
+            rows.reject! { |s| s['url'] == url }
+          end
+        end
+        write_subscriptions(data, body)
+      end
+    end
+  end
+
+  def record_subscription(url, text)
+    locked do
+      data, body = load_subscriptions
+      body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless NOTES_LINE.match?(body)
+      body = "#{body.chomp}\n- #{Time.now.strftime('%Y-%m-%d %H:%M')} watch: #{url} #{text}\n"
+      write_subscriptions(data, body)
+    end
+    begin
+      muse_task('tell', "[yarukoto] subscription #{url} #{text}")
+    rescue Error => e
+      warn("yarukoto: warning: #{e.message}; not notified")
+    end
+  end
+
   def watch(argv)
     opts = {}
     rest = OptionParser.new do |o|
@@ -996,8 +1062,18 @@ module Yarukoto
       o.on('--area AREA') { |v| opts[:area] = v }
       o.on('--anytime') { opts[:anytime] = true }
       o.on('--plist') { opts[:plist] = true }
+      o.on('--subscribe') { opts[:subscribe] = true }
+      o.on('--unsubscribe') { opts[:unsubscribe] = true }
+      o.on('--subscriptions') { opts[:subscriptions] = true }
+      o.on('--from SOURCE') { |v| opts[:from] = v }
+      o.on('--json') { opts[:json] = true }
     end.parse(argv)
     return puts(watch_plist) if opts[:plist]
+    if opts.values_at(:subscribe, :unsubscribe, :subscriptions).any?
+      raise Error, 'choose one subscription command' if opts.values_at(:subscribe, :unsubscribe, :subscriptions, :add).count { |v| v } > 1
+
+      return watch_subscription_command(opts, rest)
+    end
     if opts[:add]
       raise Error, 'watch --add needs URLs' if rest.empty?
 
@@ -1031,7 +1107,13 @@ module Yarukoto
       rescue Error, Psych::Exception, SystemCallError => e
         watch_log("#{path}: #{e.message}")
       end
-      targets = watched.keys.filter_map do |url|
+      subscribed = begin
+        locked { load_subscriptions.first.fetch('subscriptions').select { |s| areas.include?(s['area']) }.map { |s| s.fetch('url') }.uniq }
+      rescue StandardError => e
+        watch_log("#{subscriptions_path}: #{e.message}")
+        []
+      end
+      targets = (watched.keys + subscribed).uniq.filter_map do |url|
         target = watch_target(url)
         watch_log("#{url}: unsupported") unless target
         [url, target] if target
@@ -1059,6 +1141,9 @@ module Yarukoto
             unless text.empty?
               watched[url].each do |id|
                 opts[:dry] ? puts("#{id} #{text}") : record_note(id, text, 'watch')
+              end
+              if subscribed.include?(url)
+                opts[:dry] ? puts("subscription #{url} #{text}") : record_subscription(url, text)
               end
             end
           elsif opts[:dry]
@@ -1398,6 +1483,9 @@ module Yarukoto
       yarukoto things-sync [--dry-run] [--area A]  sync owned tasks in this machine's areas
       yarukoto watch [--dry-run] [--area A] [--anytime]  check external changes on weekdays 9:00–20:00
       yarukoto watch --add <id> <url>...  append unique http(s) URLs to the watch YAML list
+      yarukoto watch --subscribe <url>... [--area A] [--from SOURCE]  subscribe without an item
+      yarukoto watch --unsubscribe <url>...  remove subscriptions, preserving notes
+      yarukoto watch --subscriptions [--json]  list subscriptions
       yarukoto watch --plist             print launchd configuration; see SKILL.md for installation
       yarukoto intake [--area A] [--dry-run]  propose new requests from Jira, Slack and esa now
       yarukoto flags [--area A] [--json]  list stalled or inconsistent items; prints nothing when clean

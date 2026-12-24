@@ -27,6 +27,7 @@ asonas は、このスキルを `/loop` で繰り返し呼ぶ。1 回の呼び�
 
 - `[yarukoto] new|note <id> ...`: 項目の追加か、やりとりへの書き込みがあった知らせ。
 - `[yarukoto] intake <サービス> failed: ...`: 新着を探せなかった知らせ。理由を asonas に伝える。成功するまで同じ失敗は届かない。
+- `[yarukoto] subscription <url> ...`: 項目に属さない購読の変化。項目は処理せず、asonas に伝える。
 - `[muse-task] <リード> finished: status=<状態> result=<パス>`: リードの完了通知。確認の依頼であって承認ではない。
 - asonas がこの端末に直接書いた依頼。作業を伴うものは `yarukoto add --from oyakata` で項目にしてから処理し、
   その場で済む質問には直接答える。返事待ちの質問への答えなら、下の「asonas に聞く時」のとおりに受け取る。
