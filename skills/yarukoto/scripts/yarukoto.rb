@@ -15,6 +15,7 @@ require 'socket'
 require 'time'
 require 'yaml'
 require 'uri'
+require_relative 'yarukoto_things'
 
 # Muse and other SSH callers may run without a locale, where Ruby would read
 # the Japanese item files as US-ASCII and arguments as binary.
@@ -572,72 +573,6 @@ module Yarukoto
     end
   end
 
-  THINGS_SCRIPT = <<~'APPLESCRIPT'
-    on isoDate(s)
-      set d to current date
-      set day of d to 1
-      set year of d to (text 1 thru 4 of s) as integer
-      set month of d to (text 6 thru 7 of s) as integer
-      set day of d to (text 9 thru 10 of s) as integer
-      set time of d to 0
-      return d
-    end isoDate
-
-    on dateText(d)
-      if d is missing value then return ""
-      set m to "0" & ((month of d as integer) as text)
-      set n to "0" & ((day of d) as text)
-      return ((year of d) as text) & "-" & (text -2 thru -1 of m) & "-" & (text -2 thru -1 of n)
-    end dateText
-
-    on run argv
-      set op to item 1 of argv
-      tell application id "com.culturedcode.ThingsMac"
-        if op is "create" then
-          set areaName to item 2 of argv
-          if not (exists area areaName) then make new area with properties {name:areaName}
-          set t to make new to do with properties {name:item 3 of argv, notes:item 4 of argv}
-          set area of t to area areaName
-          if item 5 of argv is not "" then set due date of t to my isoDate(item 5 of argv)
-          return id of t
-        end if
-        set tid to item 2 of argv
-        if op is "status" then
-          if not (exists to do id tid) then return "missing"
-          if tid is in (id of to dos of list id "TMTrashListSource") then return "missing"
-          set t to to do id tid
-          set state to "open"
-          if status of t is completed then set state to "completed"
-          if status of t is canceled then set state to "canceled"
-          return state & tab & name of t & tab & my dateText(due date of t)
-        end if
-        set t to to do id tid
-        if op is "update" then
-          set name of t to item 3 of argv
-          if item 4 of argv is "" then
-            set due date of t to missing value
-          else
-            set due date of t to my isoDate(item 4 of argv)
-          end if
-        else if op is "complete" then
-          set status of t to completed
-        else if op is "cancel" then
-          set status of t to canceled
-        end if
-        return ""
-      end tell
-    end run
-  APPLESCRIPT
-
-  def things_call(op, *args)
-    out, err, status = Open3.capture3('osascript', '-', op, *args, stdin_data: THINGS_SCRIPT)
-    raise Error, "osascript #{op} failed: #{err.strip}" unless status.success?
-
-    out.chomp
-  rescue SystemCallError => e
-    raise Error, "osascript #{op} failed: #{e.message}"
-  end
-
   def things_sync(argv)
     dry = false
     area = nil
@@ -659,7 +594,7 @@ module Yarukoto
       names = { 'work' => '仕事', 'personal' => '個人' }
       overrides = config['things_areas']
       names.merge!(overrides) if overrides.is_a?(Hash)
-      failed = false
+      targets = []
       Dir.glob(File.join(store_dir, 'yk-*.md')).sort.each do |path|
         begin
           data, body = parse(File.read(path))
@@ -670,73 +605,78 @@ module Yarukoto
         next unless data['owner'] == 'asonas' && data['kind'] == 'task' && areas.include?(area_of(data))
 
         id = File.basename(path, '.md')
-        begin
-          sync_thing(id, data, body, names, dry)
-        rescue Error, Psych::Exception, SystemCallError => e
-          warn "yarukoto: warning: #{id}: #{e.message}"
-          failed = true
-        end
+        targets << [id, data, body]
       end
+      pending = ThingsPending.new(File.join(state_dir, 'things-pending.json'))
+      failed = things_mcp_sync(targets, names, dry, pending)
       raise Error, 'things-sync failed for one or more items' if failed
     end
   end
 
-  def sync_thing(id, data, body, names, dry)
-    return if %w[proposed snoozed].include?(data['status'])
-
+  def thing_plan(id, data, body, names, state)
     tid = data['things_id'].to_s
     open = %w[todo waiting doing].include?(data['status'])
     if tid.empty?
       return unless open
-      return puts("#{id}: would create in Things") if dry
 
       notes = body.split(NOTES_HEADING, 2).first.lines.map(&:chomp).reject { |l| l.strip.empty? }.first(5).join("\n")
       notes += "\n\nobsidian://open?vault=asonas&file=yarukoto/#{id}"
-      tid = things_call('create', names.fetch(area_of(data)), data['title'], notes, data['due'].to_s)
-      raise Error, 'osascript create returned no id' if tid.empty?
+      name = names[area_of(data)]
+      raise Error, 'Things area must be a nonempty string' unless name.is_a?(String) && !name.strip.empty?
 
+      return ['create', [name, data['title'], notes, data['due'].to_s]]
+    end
+
+    state, title, due = state
+    return ['missing', [tid]] if state == 'missing'
+    if open && %w[completed canceled].include?(state)
+      return ['pull', [state == 'completed' ? 'done' : 'dropped']]
+    elsif state == 'open'
+      if open && (title != data['title'] || due.to_s != data['due'].to_s)
+        return ['update', [tid, data['title'], data['due'].to_s]]
+      elsif data['status'] == 'done'
+        return ['complete', [tid]]
+      elsif data['status'] == 'dropped'
+        return ['cancel', [tid]]
+      end
+    end
+    nil
+  end
+
+  def thing_save(id, data, op, args, tid = nil)
+    if %w[create link].include?(op)
       locked do
         current, text = load(id)
         current['things_id'] = tid
         current['updated'] = now
         write(id, current, text)
       end
-      return puts("#{id}: created in Things (#{tid})")
-    end
-
-    state, title, due = things_call('status', tid).split("\t", 3)
-    if state == 'missing'
-      return warn("yarukoto: warning: #{id}: Things to do #{tid} not found")
-    end
-    if open && %w[completed canceled].include?(state)
-      target = state == 'completed' ? 'done' : 'dropped'
-      return puts("#{id}: would set #{target} from Things") if dry
-
+      puts "#{id}: #{op == 'link' ? 'linked to existing Things to do' : 'created in Things'} (#{tid})"
+    elsif op == 'pull'
+      target = args.first
       locked do
         current, text = load(id)
-        next unless current['things_id'] == tid && current['owner'] == 'asonas' && current['kind'] == 'task' && current['area'] == data['area'] && %w[todo waiting doing].include?(current['status'])
+        next unless current['things_id'] == data['things_id'] && current['owner'] == 'asonas' && current['kind'] == 'task' && current['area'] == data['area'] && %w[todo waiting doing].include?(current['status'])
 
         text = "#{text.chomp}\n\n#{NOTES_HEADING}\n" unless text.include?(NOTES_HEADING)
-        message = state == 'completed' ? 'Things で完了' : 'Things で取り消し'
+        message = target == 'done' ? 'Things で完了' : 'Things で取り消し'
         current['status'] = target
         current['updated'] = now
         write(id, current, "#{text.chomp}\n- #{Time.now.strftime('%Y-%m-%d %H:%M')} asonas: #{message}\n")
       end
       puts "#{id}: #{target} from Things"
-    elsif state == 'open'
-      op, args = if open && (title != data['title'] || due.to_s != data['due'].to_s)
-                   ['update', [tid, data['title'], data['due'].to_s]]
-                 elsif data['status'] == 'done'
-                   ['complete', [tid]]
-                 elsif data['status'] == 'dropped'
-                   ['cancel', [tid]]
-                 end
-      return unless op
-      return puts("#{id}: would #{op} in Things") if dry
-
-      things_call(op, *args)
+    else
       puts "#{id}: #{op} in Things"
     end
+  end
+
+  def thing_preview(id, op, args)
+    message = case op
+              when 'pull' then "set #{args.first} from Things"
+              when 'link' then 'link to existing Things to do'
+              else "#{op} in Things"
+              end
+    puts "#{id}: would #{message}"
   end
 
   def watch_url(url)

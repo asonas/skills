@@ -38,8 +38,8 @@ asonas に頼まれた作業が asonas 本人のものなら、追加時に `--o
 既存の項目は `yarukoto set <id> owner=asonas` で付け、`owner=` で外す。
 
 `yarukoto things-sync [--dry-run] [--area A]` は、このマシンが受け持つ area の `owner: asonas` の task を Things 3 と同期する。
-受け入れ済みの開いた項目を作り、題名・期日は yarukoto から、完了・取り消しは双方から反映する。proposed と unsorted は対象外。
-Things の項目を消しても yarukoto は変わらず、警告だけを出す。`things_id` が対応を持つ。
+受け入れ済みの開いた項目を作り、題名・期日は yarukoto から、完了・取り消しは双方から反映する。proposed・snoozed・unsorted は対象外。Things for Mac 3.26 以降が必要で、付属の MCP サーバーでまとめて読み書きする。使えない時は何も書かずに飛ばし、直し方を 1 行出して終了コード 1 を返す。
+Things の項目を消しても yarukoto は変わらず、警告だけを出す。`things_id` が対応を持つ。書き込みの結果が分からない時は警告と終了コード 1 を返し、その場ではやり直さず次の回で確かめる。
 Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の `things_areas` で変更できる。
 
 `watch` は、項目が待っている GitHub Issue・PR、Jira、Slack スレッド、esa の記事の URL を持つ YAML リスト。`url` とは別に指定する。

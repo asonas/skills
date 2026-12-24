@@ -25,48 +25,13 @@ class YarukotoTest < Minitest::Test
     File.write(File.join(@muse, 'parent'), "p1\n")
     File.write(File.join(bin, 'claude'), "#!/bin/sh\nexit 99\n")
     FileUtils.chmod(0o755, File.join(bin, 'claude'))
-    @osa_log = File.join(@root, 'osa.log')
-    @things = File.join(@root, 'things')
-    FileUtils.mkdir_p(@things)
-    File.write(File.join(bin, 'osascript'), "#!#{RbConfig.ruby}\n" + <<~'RUBY')
-      script = STDIN.read
-      abort 'expected -' unless ARGV.shift == '-'
-      File.open(ENV.fetch('FAKE_OSA_LOG'), 'ab') { |f| f.write(ARGV.join("\0") + "\0\x1e") }
-      op, *args = ARGV
-      abort 'fake failure' if ENV['FAKE_OSA_FAIL'] == op
-      dir = ENV.fetch('FAKE_THINGS')
-      if op == 'create'
-        File.write(ENV.fetch('FAKE_OSA_SCRIPT'), script)
-        id = "T#{Dir.children(dir).size + 1}"
-        area, title, notes, due = args
-        File.write(File.join(dir, id), ['open', title, due, area].join("\t"))
-        puts id
-      else
-        path = File.join(dir, args[0])
-        if !File.exist?(path)
-          puts 'missing'
-          exit
-        end
-        row = File.read(path).split("\t", -1)
-        case op
-        when 'status' then puts row.first(3).join("\t")
-        when 'update' then row[1, 2] = args[1, 2]
-        when 'complete' then row[0] = 'completed'
-        when 'cancel' then row[0] = 'canceled'
-        else abort 'unknown operation'
-        end
-        File.write(path, row.join("\t")) unless op == 'status'
-      end
-    RUBY
-    FileUtils.chmod(0o755, File.join(bin, 'osascript'))
     @env = {
       'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'MUSE_TASK_STATE' => @muse,
-      'FAKE_OSA_LOG' => @osa_log, 'FAKE_THINGS' => @things,
-      'FAKE_OSA_SCRIPT' => File.join(@root, 'create.applescript'),
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
       'YARUKOTO_CLAUDE' => File.join(bin, 'claude'),
       'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'VAULT_HOST' => 'test-mac'
     }
+    use_mcp
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
   end
 
@@ -157,9 +122,9 @@ class YarukotoTest < Minitest::Test
     tid = item(existing).first['things_id']
     fresh = add('--area', 'personal', '--owner', 'asonas', 'New')
     [existing, fresh].each { |id| run_yk('snooze', id, '--mail', 'results') }
-    FileUtils.rm_f(@osa_log)
+    FileUtils.rm_f(@mcp_log)
     assert_equal 0, run_yk('things-sync')[2]
-    refute File.exist?(@osa_log)
+    refute File.exist?(@mcp_log)
     assert_equal tid, item(existing).first['things_id']
     refute item(fresh).first.key?('things_id')
     run_yk('set', fresh, 'status=todo')
@@ -371,8 +336,368 @@ class YarukotoTest < Minitest::Test
     assert_equal 6, Dir.glob(File.join(@store, 'yk-*.md')).size
   end
 
-  def osa_calls
-    File.exist?(@osa_log) ? File.read(@osa_log).split("\x1e").map { |s| s.split("\0", -1)[0...-1] } : []
+  def use_mcp(mode = '')
+    path = File.join(@root, 'mcp')
+    @mcp_log = File.join(@root, 'mcp.log')
+    @mcp_data = File.join(@root, 'mcp.json')
+    File.write(@mcp_data, '{}') unless File.exist?(@mcp_data)
+    File.write(path, "#!#{RbConfig.ruby}\n" + <<~'RUBY')
+      require 'json'
+      STDOUT.sync = true
+      mode = ENV['FAKE_MCP_MODE']
+      exit if mode == 'exit'
+      cursor_results = {}
+      writes = 0
+      STDIN.each_line do |line|
+        request = JSON.parse(line)
+        File.open(ENV.fetch('FAKE_MCP_LOG'), 'a') { |f| f.puts(JSON.generate(request)) }
+        unless request.key?('id')
+          sleep 5 if mode == 'no-read'
+          next
+        end
+        result = {}
+        if request['method'] == 'initialize'
+          sleep 5 if mode == 'initialize-timeout'
+          result = { 'serverInfo' => { 'version' => mode == 'old' ? '3.25' : '3.26' } }
+        else
+          params = request.fetch('params')
+          args = params.fetch('arguments')
+          data = JSON.parse(File.read(ENV.fetch('FAKE_MCP_DATA')))
+          if params['name'] == 'FindItems'
+            exit if mode == 'read-disconnect'
+            if mode == 'bad-read'
+              puts 'not json'
+              next
+            end
+            if args['cursor']
+              items = cursor_results.fetch(args['cursor'])
+            else
+              bad = Array(args['ids']).index { |id| id == 'bad' }
+              if bad
+                result = { 'isError' => true, 'content' => [{ 'text' => "Invalid arguments: \"ids[#{bad}]\": Bad BSIdentifier format" }] }
+              end
+              items = data.values.select do |item|
+                (!args['ids'] || args['ids'].include?(item['id'])) &&
+                  (!args['types'] || args['types'].include?(item['type'])) &&
+                  (!args['notes'] || item['attributes']['notes'].to_s.include?(args['notes']))
+              end
+            end
+            if result.empty?
+              items = [] if args['types'] == ['area'] && (args.key?('status') || args.key?('notes'))
+              content = { 'items' => items.take(2) }
+              if items.size > 2
+                cursor = "page-#{cursor_results.size}"
+                cursor_results[cursor] = items.drop(2)
+                content['nextCursor'] = cursor
+              end
+              result = { 'structuredContent' => content }
+            end
+          elsif params['name'] == 'CreateOrUpdateItems'
+            operations = args.fetch('items')
+            if operations.any? { |item| item['attributes']['title'] == 'REJECT' }
+              result = { 'isError' => true, 'content' => [{ 'text' => 'rejected title' }] }
+            else
+              assigned = {}
+              operations.each do |item|
+                if item['operation'] == 'create' && !args['dryRun']
+                  assigned[item['id']] = "M#{data.size + assigned.size + 1}"
+                end
+              end
+              items = operations.map do |item|
+                id = args['dryRun'] ? item['id'] : assigned.fetch(item['id'], item['id'])
+                attrs = (data.dig(id, 'attributes') || {}).merge(item['attributes'])
+                attrs['list-id'] = assigned.fetch(attrs['list-id'], attrs['list-id']) if attrs['list-id']
+                { 'type' => item['type'], 'id' => id, 'attributes' => attrs }
+              end
+              unless args['dryRun']
+                writes += 1
+                items.each { |item| data[item['id']] = item } unless mode == 'no-apply'
+                File.write(ENV.fetch('FAKE_MCP_DATA'), JSON.generate(data))
+                exit if %w[disconnect no-apply].include?(mode)
+                exit if mode == 'second-disconnect' && writes == 2
+                sleep 5 if mode == 'write-timeout'
+                assigned.delete(operations.find { |item| item['type'] == 'to-do' }['id']) if mode == 'partial'
+                if mode == 'bad-write'
+                  puts 'not json'
+                  next
+                end
+              end
+              content = { 'items' => items.reverse.uniq { |item| item['id'] }.reverse }
+              if args['dryRun']
+                content['dryRun'] = true
+              elsif operations.any? { |item| item['operation'] == 'create' }
+                content['assignedIDs'] = assigned
+              end
+              result = { 'structuredContent' => content }
+              result['structuredContent'] = {} if mode == 'bad-dry' && args['dryRun']
+            end
+          else
+            abort 'unexpected tool'
+          end
+        end
+        puts JSON.generate({ 'jsonrpc' => '2.0', 'method' => 'notification' })
+        puts JSON.generate({ 'result' => result, 'id' => request['id'], 'jsonrpc' => '2.0' })
+      end
+    RUBY
+    FileUtils.chmod(0o755, path)
+    @env.merge!('YARUKOTO_THINGS_MCP' => path, 'FAKE_MCP_LOG' => @mcp_log,
+                'FAKE_MCP_DATA' => @mcp_data, 'FAKE_MCP_MODE' => mode, 'YARUKOTO_THINGS_TIMEOUT' => '2')
+  end
+
+  def mcp_calls(name)
+    (File.exist?(@mcp_log) ? File.readlines(@mcp_log) : []).map { |line| JSON.parse(line) }.select { |call| call.dig('params', 'name') == name }.map { |call| call['params']['arguments'] }
+  end
+
+  def mcp_seed(id, type: 'to-do', **attributes)
+    data = JSON.parse(File.read(@mcp_data))
+    data[id] = { type: type, id: id, attributes: attributes }
+    File.write(@mcp_data, JSON.generate(data))
+  end
+
+  def test_mcp_batches_creates_and_updates_with_area_notes_deadline_and_dry_run
+    claim('work')
+    first = owned('MCP task')
+    second = owned('Second')
+    run_yk('set', first, 'due=2026-12-25')
+    before = [item(first).last, File.read(@mcp_data)]
+    out, = sync('--dry-run')
+    assert_includes out, 'would create'
+    assert_empty mcp_calls('CreateOrUpdateItems')
+    assert_equal before, [item(first).last, File.read(@mcp_data)]
+    refute File.exist?(File.join(@env['YARUKOTO_STATE'], 'things-pending.json'))
+    sync
+    calls = mcp_calls('CreateOrUpdateItems')
+    assert_equal [true, false], calls.map { |call| call['dryRun'] }
+    assert_equal 1, calls.last['items'].count { |row| row['type'] == 'area' }
+    data = JSON.parse(File.read(@mcp_data))
+    attrs = data.fetch(item(first).first['things_id'])['attributes']
+    assert_equal '2026-12-25', attrs['deadline']
+    assert_equal "\n\nobsidian://open?vault=asonas&file=yarukoto/#{first}", attrs['notes']
+    assert_equal '仕事', data.fetch(attrs['list-id'])['attributes']['title']
+    run_yk('set', first, 'due=', 'title=Changed')
+    run_yk('set', second, 'status=done')
+    reads = mcp_calls('FindItems').size
+    sync
+    assert_equal 1, mcp_calls('FindItems').size - reads
+    data = JSON.parse(File.read(@mcp_data))
+    assert_equal '', data.fetch(item(first).first['things_id'])['attributes']['deadline']
+    assert_equal 'Changed', data.fetch(item(first).first['things_id'])['attributes']['title']
+    assert data.fetch(item(second).first['things_id'])['attributes']['completed']
+  end
+
+  def test_mcp_rejects_one_item_and_preserves_other_operations
+    claim('work')
+    bad = owned('REJECT')
+    good = owned('Accepted')
+    _, err, code = run_yk('things-sync')
+    assert_equal 1, code, err
+    assert_includes err, "#{bad}: rejected title"
+    refute item(bad).first['things_id']
+    assert item(good).first['things_id']
+  end
+
+  def test_mcp_reuses_existing_area_and_accepts_coalesced_updates
+    claim('work')
+    first = owned('First')
+    sync
+    owned('Second')
+    sync
+    assert_equal 1, JSON.parse(File.read(@mcp_data)).values.count { |row| row['type'] == 'area' }
+    duplicate = owned('Duplicate')
+    tid = item(first).first['things_id']
+    run_yk('set', duplicate, "things_id=#{tid}")
+    run_yk('set', first, 'title=Changed')
+    run_yk('set', duplicate, 'title=Changed')
+    sync
+    assert_equal 'Changed', JSON.parse(File.read(@mcp_data))[tid]['attributes']['title']
+  end
+
+  def test_invalid_things_area_only_blocks_its_own_items
+    claim('work', 'personal')
+    path = File.join(@store, 'yarukoto-config.md')
+    File.write(path, YAML.dump(config.merge('things_areas' => { 'work' => nil })) + "---\n")
+    bad = owned('Invalid area')
+    good = owned('Valid area', area: 'personal')
+    _, err, code = run_yk('things-sync')
+    assert_equal 1, code, err
+    assert_includes err, "#{bad}: Things area must be a nonempty string"
+    refute item(bad).first['things_id']
+    assert item(good).first['things_id']
+  end
+
+  def test_mcp_uncertain_writes_recover_without_duplicate_creation
+    claim('work')
+    %w[disconnect write-timeout no-apply bad-write].each do |mode|
+      use_mcp(mode)
+      id = owned("Task #{mode}")
+      _, err, code = run_yk('things-sync')
+      assert_equal 1, code
+      assert_includes err, "#{id}: Things write result unknown; will retry on the next run:"
+      refute item(id).first['things_id']
+      @env['FAKE_MCP_MODE'] = ''
+      out, = sync
+      assert_includes out, mode == 'no-apply' ? 'created in Things' : 'linked to existing Things to do'
+      data = JSON.parse(File.read(@mcp_data)).values
+      assert_equal 1, data.count { |row| row['attributes']['notes'].to_s.lines.map(&:chomp).include?("obsidian://open?vault=asonas&file=yarukoto/#{id}") }
+      assert_equal [], JSON.parse(File.read(File.join(@env['YARUKOTO_STATE'], 'things-pending.json')))
+    end
+  end
+
+  def test_no_sync_targets_does_not_start_server
+    claim('work')
+    %w[done dropped snoozed proposed].each do |status|
+      id = owned(status)
+      args = status == 'snoozed' ? ['snooze', id, '--at', '2099-01-01'] : ['set', id, "status=#{status}"]
+      assert_equal 0, run_yk(*args)[2]
+    end
+    FileUtils.rm_f(@mcp_log)
+    out, err, code = run_yk('things-sync')
+    assert_equal ['', '', 0], [out, err, code]
+    refute File.exist?(@mcp_log)
+  end
+
+  def test_mcp_unavailable_leaves_everything_unchanged
+    claim('work')
+    owned
+    %w[missing old exit initialize-timeout read-disconnect bad-read bad-dry].each do |mode|
+      use_mcp(mode)
+      @env['YARUKOTO_THINGS_TIMEOUT'] = '0.2' if mode == 'initialize-timeout'
+      @env['YARUKOTO_THINGS_MCP'] = File.join(@root, 'missing') if mode == 'missing'
+      FileUtils.rm_f(@mcp_log)
+      pending = File.join(@env['YARUKOTO_STATE'], 'things-pending.json')
+      File.write(pending, '[]')
+      before = Dir.glob(File.join(@store, '*')).to_h { |path| [path, File.binread(path)] }
+      remote = File.read(@mcp_data)
+      out, err, code = run_yk('things-sync', *(['old', 'missing'].include?(mode) ? ['--dry-run'] : []))
+      assert_equal 1, code, err
+      assert_empty out
+      assert_equal 1, err.lines.size
+      assert_includes err, 'things-sync を飛ばしました'
+      assert_equal before, Dir.glob(File.join(@store, '*')).to_h { |path| [path, File.binread(path)] }
+      assert_equal remote, File.read(@mcp_data)
+      assert_equal '[]', File.read(pending)
+      assert_empty mcp_calls('CreateOrUpdateItems').reject { |call| call['dryRun'] }
+    end
+  end
+
+  def test_mcp_reads_all_pages_handles_missing_ids_and_syncs_closed_states
+    claim('work')
+    cases = [ ['A', { completed: true }, 'todo', 'done'],
+              ['B', { canceled: true }, 'todo', 'dropped'],
+              ['C', {}, 'dropped', 'dropped'],
+              ['D', { trashed: true }, 'todo', 'todo'],
+              ['absent', nil, 'todo', 'todo'], ['bad', nil, 'todo', 'todo'], ['wrong', {}, 'todo', 'todo'] ]
+    rows = cases.map do |tid, attrs, status, target|
+      id = owned(tid)
+      run_yk('set', id, "things_id=#{tid}", "status=#{status}")
+      mcp_seed(tid, type: tid == 'wrong' ? 'area' : 'to-do', title: tid, **attrs) if attrs
+      [id, tid, target]
+    end
+    excluded = owned('Proposed', env: AGENT)
+    run_yk('set', excluded, 'things_id=A')
+    before = rows.map { |id,| item(id).last }
+    remote = File.read(@mcp_data)
+    sync('--dry-run')
+    assert_equal before, rows.map { |id,| item(id).last }
+    assert_equal remote, File.read(@mcp_data)
+    assert_empty mcp_calls('CreateOrUpdateItems')
+    out, err = sync
+    rows.each { |id, _, target| assert_equal target, item(id).first['status'] }
+    %w[D absent bad wrong].each { |tid| assert_includes err, "Things to do #{tid} not found" }
+    assert_includes out, 'cancel in Things'
+    assert_equal 'proposed', item(excluded).first['status']
+    assert mcp_calls('FindItems').any? { |args| args.keys == ['cursor'] }
+    assert mcp_calls('FindItems').reject { |args| args['cursor'] }.all? { |args| args['status'] == %w[open completed canceled] }
+  end
+
+  def test_mcp_partial_assigned_ids_save_known_results_and_recover_the_rest
+    claim('work')
+    use_mcp('partial')
+    ids = [owned('First'), owned('Second')]
+    _, err, code = run_yk('things-sync')
+    assert_equal 1, code
+    assert_includes err, 'missing assignedID'
+    assert_equal 1, ids.count { |id| item(id).first['things_id'] }
+    @env['FAKE_MCP_MODE'] = ''
+    out, = sync
+    assert_includes out, 'linked to existing Things to do'
+    assert ids.all? { |id| item(id).first['things_id'] }
+  end
+
+  def test_mcp_pending_dry_run_exact_note_matching_and_broken_pending_file
+    claim('work')
+    id = owned('Recover')
+    pending = File.join(@env['YARUKOTO_STATE'], 'things-pending.json')
+    File.write(pending, JSON.generate([id]))
+    link = "obsidian://open?vault=asonas&file=yarukoto/#{id}"
+    mcp_seed('near', notes: "#{link}-extra")
+    mcp_seed('trash', notes: link, trashed: true)
+    out, = sync('--dry-run')
+    assert_includes out, 'would create in Things'
+    mcp_seed('real', notes: "before\n#{link}\nafter")
+    before = [item(id).last, File.read(@mcp_data), File.read(pending)]
+    out, = sync('--dry-run')
+    assert_includes out, 'would link to existing Things to do'
+    assert_equal before, [item(id).last, File.read(@mcp_data), File.read(pending)]
+    assert_empty mcp_calls('CreateOrUpdateItems')
+    sync
+    assert_equal 'real', item(id).first['things_id']
+    run_yk('set', id, 'title=Updated')
+    other = owned('Blocked')
+    File.write(pending, '{broken')
+    _, err, code = run_yk('things-sync')
+    assert_equal 1, code
+    assert_includes err, "#{other}: cannot read things-pending.json"
+    assert_equal 'Updated', JSON.parse(File.read(@mcp_data))['real']['attributes']['title']
+    refute item(other).first['things_id']
+  end
+
+  def test_mcp_chunks_creations_reuses_assigned_area_and_preserves_earlier_success
+    claim('work')
+    use_mcp('second-disconnect')
+    first = owned('Batch')
+    data, text = item(first)
+    body = text.split(/^---$\n/, 3).last
+    200.times do |i|
+      id = "yk-20300101-000000-#{i}"
+      File.write(File.join(@store, "#{id}.md"), YAML.dump(data.merge('id' => id)) + "---\n" + body)
+    end
+    _, err, code = run_yk('things-sync')
+    assert_equal 1, code
+    assert_includes err, 'Things write result unknown'
+    writes = mcp_calls('CreateOrUpdateItems').reject { |call| call['dryRun'] }
+    assert_equal [200, 1], writes.map { |call| call['items'].count { |row| row['type'] == 'to-do' } }
+    assert_equal [1, 0], writes.map { |call| call['items'].count { |row| row['type'] == 'area' } }
+    area = JSON.parse(File.read(@mcp_data)).values.find { |row| row['type'] == 'area' }
+    assert_equal area['id'], writes.last['items'].first['attributes']['list-id']
+    files = Dir.glob(File.join(@store, 'yk-*.md'))
+    assert_equal 200, files.count { |path| YAML.safe_load(File.read(path).split(/^---$\n/, 3)[1])['things_id'] }
+    @env['FAKE_MCP_MODE'] = ''
+    sync
+    assert_equal 201, JSON.parse(File.read(@mcp_data)).values.count { |row| row['type'] == 'to-do' }
+  end
+
+  def test_mcp_deadline_also_limits_writing_to_a_server_that_stops_reading
+    use_mcp('no-read')
+    @env['YARUKOTO_THINGS_TIMEOUT'] = '1'
+    runner = File.join(@root, 'client.rb')
+    library = File.expand_path('../skills/yarukoto/scripts/yarukoto_things', __dir__)
+    File.write(runner, "require #{library.dump}\n" + <<~'RUBY')
+      client = nil
+      begin
+        client = Yarukoto::ThingsMCP.new
+        client.call('FindItems', { notes: 'x' * 2_000_000 })
+        abort 'expected a timeout'
+      rescue Yarukoto::ThingsUnavailable => e
+        abort e.message unless e.message == 'timed out'
+        puts e.message
+      ensure
+        client&.close
+      end
+    RUBY
+    out, err, status = Open3.capture3(@env, RbConfig.ruby, runner)
+    assert status.success?, err
+    assert_equal "timed out\n", out
   end
 
   def owned(title = '本人の作業', area: 'work', **kw)
@@ -389,10 +714,31 @@ class YarukotoTest < Minitest::Test
     [out, err]
   end
 
+  def operation_calls
+    mcp_calls('CreateOrUpdateItems').reject { |call| call['dryRun'] }.flat_map do |call|
+      call['items'].select { |row| row['type'] == 'to-do' }.map do |row|
+        attrs = row['attributes']
+        if row['operation'] == 'create'
+          area = call['items'].find { |r| r['id'] == attrs['list-id'] }
+          ['create', area ? area['attributes']['title'] : JSON.parse(File.read(@mcp_data)).fetch(attrs['list-id'])['attributes']['title'], attrs['title'], attrs['notes'], attrs['deadline']]
+        else
+          [attrs['completed'] ? 'complete' : attrs['canceled'] ? 'cancel' : 'update', row['id']]
+        end
+      end
+    end
+  end
+
+  def remote_row(tid)
+    data = JSON.parse(File.read(@mcp_data))
+    a = data.fetch(tid)['attributes']
+    [a['canceled'] ? 'canceled' : a['completed'] ? 'completed' : 'open', a['title'], a['deadline'], data.dig(a['list-id'], 'attributes', 'title')]
+  end
+
   def linked(state: 'open', status: 'todo', title: '本人の作業', due: '')
     id = owned(title)
-    tid = "T#{Dir.children(@things).size + 1}"
-    File.write(File.join(@things, tid), [state, title, due, '仕事'].join("\t"))
+    tid = "T#{JSON.parse(File.read(@mcp_data)).size + 1}"
+    mcp_seed('work-area', type: 'area', title: '仕事')
+    mcp_seed(tid, title: title, deadline: due, completed: state == 'completed', canceled: state == 'canceled', 'list-id': 'work-area')
     assert_equal 0, run_yk('set', id, "things_id=#{tid}", "status=#{status}")[2]
     [id, tid]
   end
@@ -418,24 +764,16 @@ class YarukotoTest < Minitest::Test
                 owned('提案', env: AGENT), owned('未分類', area: 'personal')]
     run_yk('set', excluded.last, 'area=work', 'status=done')
     sync
-    creates = osa_calls.select { |c| c[0] == 'create' }
+    creates = operation_calls.select { |c| c[0] == 'create' }
     assert_equal 2, creates.size
     c = creates.find { |r| r[2] == '仕事の作業' }
     assert_equal ['create', '仕事', '仕事の作業', "一行目\n二行目\n三行目\n四行目\n五行目\n\nobsidian://open?vault=asonas&file=yarukoto/#{work}", '2026-12-24'], c
     assert_equal '個人', creates.find { |r| r[2] == '個人の作業' }[1]
-    [work, personal].each { |id| assert_match(/\AT\d+\z/, item(id).first['things_id']) }
+    [work, personal].each { |id| assert_match(/\AM\d+\z/, item(id).first['things_id']) }
     excluded.each { |id| refute item(id).first.key?('things_id') }
     assert JSON.parse(run_yk('ls', '--json').first).find { |r| r['id'] == work }['things_id']
     sync
-    assert_equal 2, osa_calls.count { |c| c[0] == 'create' }
-  end
-
-  def test_sync_assigns_the_area_after_creating_a_to_do
-    claim('work')
-    owned
-    sync
-    assert_equal 'create', osa_calls.first[0]
-    assert_includes File.read(@env.fetch('FAKE_OSA_SCRIPT')), 'set area of t to area'
+    assert_equal 2, operation_calls.count { |c| c[0] == 'create' }
   end
 
   def test_things_completion_and_cancellation_are_recorded_as_asonas_without_notification
@@ -460,22 +798,11 @@ class YarukotoTest < Minitest::Test
     _, cancel = linked(status: 'dropped')
     _, closed = linked(status: 'done', state: 'canceled')
     sync
-    assert_equal 'completed', File.read(File.join(@things, complete)).split("\t")[0]
-    assert_equal 'canceled', File.read(File.join(@things, cancel)).split("\t")[0]
-    assert_equal 'canceled', File.read(File.join(@things, closed)).split("\t")[0]
-    assert_equal 1, osa_calls.count { |c| c[0] == 'complete' }
-    assert_equal 1, osa_calls.count { |c| c[0] == 'cancel' }
-  end
-
-  def test_local_title_and_due_are_authoritative_including_clearing_due
-    claim('work')
-    id, tid = linked
-    run_yk('set', id, 'title=変更した題名', 'due=2026-12-25')
-    sync
-    assert_equal ['open', '変更した題名', '2026-12-25', '仕事'], File.read(File.join(@things, tid)).split("\t", -1)
-    run_yk('set', id, 'due=')
-    sync
-    assert_equal '', File.read(File.join(@things, tid)).split("\t", -1)[2]
+    assert_equal 'completed', remote_row(complete)[0]
+    assert_equal 'canceled', remote_row(cancel)[0]
+    assert_equal 'canceled', remote_row(closed)[0]
+    assert_equal 1, operation_calls.count { |c| c[0] == 'complete' }
+    assert_equal 1, operation_calls.count { |c| c[0] == 'cancel' }
   end
 
   def test_sync_limits_areas_to_this_machine_and_requires_a_responsibility
@@ -487,14 +814,14 @@ class YarukotoTest < Minitest::Test
     personal = owned('個人', area: 'personal')
     unsorted = add('--owner', 'asonas', '未分類')
     assert_equal 1, run_yk('things-sync', '--area', 'personal')[2]
-    assert_empty osa_calls
+    refute File.exist?(@mcp_log)
     sync('--area', 'work')
     assert item(work).first['things_id']
     [personal, unsorted].each { |id| refute item(id).first.key?('things_id') }
-    assert_equal 1, osa_calls.size
+    assert_equal 1, operation_calls.count { |c| c[0] == 'create' }
   end
 
-  def test_dry_run_changes_neither_store_nor_things_and_calls_only_status
+  def test_dry_run_changes_neither_store_nor_things_and_only_reads
     claim('work')
     owned
     id, = linked
@@ -503,13 +830,13 @@ class YarukotoTest < Minitest::Test
     linked(status: 'dropped')
     linked(state: 'completed')
     before = Dir.glob(File.join(@store, '*')).to_h { |p| [p, File.binread(p)] }
-    things = Dir.children(@things).to_h { |n| [n, File.binread(File.join(@things, n))] }
+    things = File.read(@mcp_data)
     out, = sync('--dry-run')
     %w[create update complete cancel].each { |op| assert_includes out, "would #{op}" }
     assert_includes out, 'would set done'
     assert_equal before, Dir.glob(File.join(@store, '*')).to_h { |p| [p, File.binread(p)] }
-    assert_equal things, Dir.children(@things).to_h { |n| [n, File.binread(File.join(@things, n))] }
-    assert osa_calls.all? { |c| c[0] == 'status' }
+    assert_equal things, File.read(@mcp_data)
+    assert_empty mcp_calls('CreateOrUpdateItems')
   end
 
   def test_missing_things_warns_without_changing_the_item
@@ -530,20 +857,7 @@ class YarukotoTest < Minitest::Test
     File.write(File.join(@store, 'yk-broken.md'), 'broken')
     _, err = sync
     assert_includes err, 'skipped unreadable item yk-broken.md'
-    assert_equal '勤務先', osa_calls.first[1]
-  end
-
-  def test_osascript_failures_warn_continue_and_exit_unsuccessfully
-    claim('work')
-    first = owned('失敗1')
-    second = owned('失敗2')
-    _, err, code = run_yk('things-sync', env: { 'FAKE_OSA_FAIL' => 'create' })
-    assert_equal 1, code
-    [first, second].each do |id|
-      assert_includes err, "warning: #{id}: osascript create failed"
-      refute item(id).first.key?('things_id')
-    end
-    assert_equal 2, osa_calls.size
+    assert_equal '勤務先', operation_calls.first[1]
   end
 
   def test_sync_lock_skips_a_second_run_without_contacting_things
@@ -553,7 +867,7 @@ class YarukotoTest < Minitest::Test
       f.flock(File::LOCK_EX)
       _, err = sync
       assert_includes err, 'yarukoto: things-sync is already running'
-      assert_empty osa_calls
+      refute File.exist?(@mcp_log)
     end
   end
 
@@ -567,7 +881,7 @@ class YarukotoTest < Minitest::Test
     assert item(work).first['things_id']
     refute item(personal).first.key?('things_id')
     assert_equal before, item(proposal).last
-    refute osa_calls.any? { |c| c[1] == tid }
+    refute operation_calls.any? { |c| c[1] == tid }
   end
 
   def test_waiting_and_doing_tasks_are_created_and_terminal_statuses_without_ids_are_not
@@ -580,6 +894,6 @@ class YarukotoTest < Minitest::Test
     sync
     %w[waiting doing].each { |s| assert item(ids[s]).first['things_id'] }
     %w[done dropped].each { |s| refute item(ids[s]).first.key?('things_id') }
-    assert_equal 2, osa_calls.size
+    assert_equal 2, operation_calls.count { |c| c[0] == 'create' }
   end
 end
