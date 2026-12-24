@@ -20,6 +20,12 @@ class YarukotoTalkTest < Minitest::Test
     pane('hook', 'stop', input: { 'last_assistant_message' => 'Which option?' })
   end
 
+  def continue_talk(*args)
+    shown
+    utter('次')
+    pane('next', *args)
+  end
+
   def setup
     @root = Dir.mktmpdir
     @cli = File.expand_path('../skills/yarukoto/scripts/yarukoto.rb', __dir__)
@@ -27,7 +33,7 @@ class YarukotoTalkTest < Minitest::Test
     @env = { 'PATH' => "#{@root}/bin:#{ENV['PATH']}", 'YARUKOTO_DIR' => "#{@root}/store",
              'YARUKOTO_STATE' => "#{@root}/state", 'CLAUDE_CONFIG_DIR' => "#{@root}/config",
              'YARUKOTO_MUSE_TASK' => "#{@root}/bin/muse-task", 'VAULT_HOST' => 'synthetic',
-             'REX_BLOCK' => 'block:parent', 'YARUKOTO_TALK' => nil, 'YARUKOTO_TALK_START_WAIT' => '0',
+             'REX_BLOCK' => 'block:parent', 'YARUKOTO_TALK' => nil, 'YARUKOTO_TALK_START_WAIT' => '2',
              'TALK_TEST_ROOT' => @root, 'TALK_TEST_CLI' => @cli }
     File.write("#{@root}/store/yarukoto-config.md", "---\noyakata_hosts:\n  personal: synthetic\n  work: other\n---\n")
     File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil,
@@ -119,9 +125,7 @@ class YarukotoTalkTest < Minitest::Test
   end
 
   def open_item(id = @id, *args)
-    out = success('talk', id, *args)
-    sleep 0.1
-    out
+    success('talk', id, *args)
   end
 
   def test_three_answers_finish_and_keep_original_text
@@ -135,6 +139,7 @@ class YarukotoTalkTest < Minitest::Test
       shown
       n = utter("answer #{i}\nsecond line")
       pane('answer', n)
+      continue_talk if i < 2
     end
     t = talks.first
     assert_nil t['current']
@@ -150,14 +155,14 @@ class YarukotoTalkTest < Minitest::Test
     open_item
     pane('next')
     pane('later')
-    pane('next', '--deferred')
+    continue_talk('--deferred')
     shown
     pane('answer', utter('chosen'))
     assert_empty talks.first['deferred']
     assert_includes pane('hook', 'stop'), '記録しました'
     assert_nil talks.first['notice']
-    assert_includes pane('undo', @id), 'talk next'
-    assert_includes pane('next'), @id
+    assert_includes pane('undo', @id), '取り消して返事待ち'
+    assert_includes continue_talk, @id
   end
 
   def test_nested_item_lock_releases_after_exception
@@ -205,7 +210,7 @@ class YarukotoTalkTest < Minitest::Test
     pane('answer', n)
     @cli = @env.fetch('TALK_TEST_CLI')
     pane('undo', @id)
-    pane('next')
+    continue_talk
     pane('permit', 'push owner/repo topic')
     shown
     @cli = probe
@@ -288,7 +293,7 @@ class YarukotoTalkTest < Minitest::Test
     assert talks.first['conclusions'].last['withdrawn_at']
     assert_nil talks.first['conclusions'].last['received_at']
     assert_includes File.read("#{@root}/store/#{@id}.md"), 'talk: 答えを取り消した'
-    pane('next')
+    continue_talk
     assert_equal @id, talks.first.dig('current', 'item')
   end
 
@@ -356,6 +361,7 @@ class YarukotoTalkTest < Minitest::Test
     pane('next')
     assert_equal second, talks.first['first']
     pane('later')
+    continue_talk
     assert_equal second, talks.first.dig('current', 'item')
     assert_nil talks.first['first']
     pane('next', @id)
@@ -395,18 +401,20 @@ class YarukotoTalkTest < Minitest::Test
     open_item
     pane('next')
     pane('later')
+    continue_talk
     assert_equal second, talks.first.dig('current', 'item')
     pane('later')
     assert talks.first['finished_at']
-    pane('next', '--deferred')
+    continue_talk('--deferred')
     assert_equal @id, talks.first.dig('current', 'item')
     pane('later')
+    continue_talk
     assert_equal second, talks.first.dig('current', 'item')
     pane('later')
     assert_nil talks.first['current']
     refute talks.first['show_deferred']
     third = make_item(3)
-    pane('next')
+    continue_talk
     assert_equal third, talks.first.dig('current', 'item')
   end
 
@@ -783,5 +791,246 @@ class YarukotoTalkTest < Minitest::Test
     success('talk', 'next', env: { 'YARUKOTO_TALK' => talks.last['id'] })
     assert_equal second, talks.last.dig('current', 'item')
     refute_includes JSON.parse(success('asks', '--json'))['asks'].map { |r| r['id'] }, @id
+  end
+
+  def next_topic
+    id = make_item(2, title: 'Following topic', repo: 'owner/repo')
+    path = "#{@root}/store/#{id}.md"
+    File.open(path, 'a') { |f| f.puts '- 2026-12-23 12:00 oyakata: DISTINCT NEXT QUESTION' }
+    id
+  end
+
+  def assert_brief(output, next_id)
+    refute_includes output, 'DISTINCT NEXT QUESTION'
+    refute_includes output, next_id
+  end
+
+  def pane_refused(*args)
+    refused('talk', *args, env: { 'YARUKOTO_TALK' => talks.first['id'] })
+  end
+
+  def test_pause_brief_and_display_gate
+    second = next_topic
+    open_item
+    pane('next')
+    shown
+    output = pane('answer', utter('chosen'))
+    assert_brief(output, second)
+    ['Following topic', 'SECRET BODY', '残り 1 件', 'owner/repo'].each { |text| assert_includes output, text }
+    assert_nil talks.first['current']
+    assert_nil talks.first['pending']
+    assert_nil talks.first['finished_at']
+    before = talks.first
+    assert_brief(pane('next', '--deferred'), second)
+    assert_equal before, talks.first
+    utter('次')
+    assert_nil talks.first.dig('pause', 'reply')
+    assert_brief(pane('next', second), second)
+    %w[compact clear].each do |source|
+      assert_brief(pane('hook', 'start', input: { 'source' => source }), second)
+    end
+    shown
+    assert_brief(pane('hook', 'prompt', input: { 'prompt' => '次' }), second)
+    assert_includes pane('next'), 'DISTINCT NEXT QUESTION'
+    assert_nil talks.first['pause']
+    assert_equal 'next', talks.first['utterances'].last['used_by']
+  end
+
+  def test_paused_continuations_cannot_answer_or_permit_or_revise
+    next_topic
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    shown
+    numbers = %w[はい 次].map { |text| utter(text) }
+    numbers.each do |n|
+      pane_refused('answer', n)
+      pane_refused('permit', 'push owner/repo topic', '--with', n)
+      pane_refused('answer', n, '--item', @id)
+    end
+    before = talks.first
+    pane_refused('next', 'missing-item')
+    assert_equal before, talks.first
+    pane('next')
+    shown
+    numbers.each do |n|
+      pane_refused('answer', n)
+      pane_refused('permit', 'push owner/repo topic', '--with', n)
+      pane_refused('answer', n, '--item', @id)
+    end
+    assert_equal 1, talks.first['conclusions'].size
+    pane('permit', 'push owner/repo topic')
+    assert_empty talks.first['conclusions'].last['permits']
+    shown
+    utter('はい')
+    assert_equal 2, talks.first['conclusions'].size
+    assert_equal 1, talks.first['conclusions'].last['permits'].size
+  end
+
+  def test_correction_pauses_and_resumes_with_fresh_display
+    second = next_topic
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    assert_brief(pane('answer', utter('correction'), '--item', @id), second)
+    assert_brief(pane('next'), second)
+    continue_talk
+    shown
+    n = utter('another correction')
+    assert_brief(pane('answer', n, '--item', @id), second)
+    assert_equal second, talks.first.dig('pause', 'resume', 'item')
+    assert_nil talks.first['current']
+    continue_talk
+    assert_equal second, talks.first.dig('current', 'item')
+    assert_nil talks.first.dig('current', 'shown_at')
+    pane_refused('answer', utter('too early'))
+    assert_brief(pane('undo', @id), second)
+    assert_nil talks.first.dig('pause', 'shown_at')
+  end
+
+  def test_later_and_permission_pause_without_next_question
+    second = next_topic
+    open_item
+    pane('next')
+    assert_brief(pane('later'), second)
+    pane_refused('later')
+    pane_refused('permit', 'push owner/repo topic')
+    continue_talk('--deferred', @id)
+    pane('permit', 'push owner/repo topic')
+    shown
+    output = pane('hook', 'prompt', input: { 'prompt' => 'はい' })
+    assert_brief(output, second)
+    assert_includes output, '許可は記録済み。answer は呼ばない'
+    assert_nil talks.first['current']
+    assert_nil talks.first['pending']
+  end
+
+  def test_pause_keeps_pane_open_and_waiting_items_survive_reopening
+    second = next_topic
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    assert_includes success('talk'), 'already open'
+    assert_includes JSON.parse(success('asks', '--json'))['asks'].map { |r| r['id'] }, second
+    File.write("#{@root}/blocks/#{talks.first['block']}", 'gone')
+    open_item(second)
+    output = success('talk', 'next', env: { 'YARUKOTO_TALK' => talks.last['id'] })
+    assert_includes output, 'DISTINCT NEXT QUESTION'
+  end
+
+  def test_pause_uses_fresh_queue_and_changed_question
+    second = next_topic
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    File.open("#{@root}/store/#{second}.md", 'a') { |f| f.puts '- 2026-12-23 12:01 oyakata: UPDATED QUESTION' }
+    assert_includes continue_talk, 'UPDATED QUESTION'
+    pane('later')
+    third = make_item(3)
+    File.unlink("#{@root}/store/#{second}.md")
+    continue_talk
+    assert_equal third, talks.first.dig('current', 'item')
+  end
+
+  def test_external_answer_enters_gone_pause
+    second = next_topic
+    open_item
+    pane('next')
+    File.open("#{@root}/store/#{@id}.md", 'a') { |f| f.puts '- 2026-12-23 12:00 asonas: answered elsewhere' }
+    assert_brief(pane('next'), second)
+    assert_equal 'gone', talks.first.dig('pause', 'kind')
+    assert_nil talks.first['current']
+    assert_includes continue_talk, 'DISTINCT NEXT QUESTION'
+  end
+
+  def test_last_answer_finishes_without_closing_pane
+    open_item
+    pane('next')
+    shown
+    assert_includes pane('answer', utter('chosen')), 'これで全部終わり'
+    assert talks.first['finished_at']
+    refute_includes File.read("#{@root}/argv"), "block\0close"
+  end
+
+  def test_removed_preview_falls_back_to_remaining_item
+    second = next_topic
+    third = make_item(3)
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    assert_equal second, talks.first.dig('pause', 'next')
+    File.unlink("#{@root}/store/#{second}.md")
+    continue_talk
+    assert_equal third, talks.first.dig('current', 'item')
+  end
+
+  def test_new_question_after_final_pause_offers_next_without_question
+    open_item
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    shown
+    second = next_topic
+    output = pane('hook', 'prompt', input: { 'prompt' => '次' })
+    assert_includes output, 'talk next'
+    assert_brief(output, second)
+    assert_includes pane('next'), 'DISTINCT NEXT QUESTION'
+  end
+
+  def test_missing_lead_listing_preserves_current_even_with_empty_queue
+    open_item
+    pane('next')
+    path = Dir.glob("#{@root}/state/talks/*.json").first
+    t = talks.first
+    t['current']['lead'] = 'synthetic-lead'
+    File.write(path, JSON.generate(t))
+    File.open("#{@root}/store/#{@id}.md", 'a') { |f| f.puts '- 2026-12-23 12:00 asonas: answered elsewhere' }
+    executable('muse-task', "exit 1\n")
+    [false, true].each do |another|
+      make_item(2) if another
+      before = talks.first
+      assert_includes pane_refused('next'), '少し待って'
+      assert_equal before, talks.first
+    end
+  end
+
+  def test_start_only_lists_leads_for_paused_compact_or_clear
+    open_item
+    executable('muse-task', "File.write(File.join(ENV.fetch('TALK_TEST_ROOT'), 'listed'), 'yes') if ARGV.first == 'ls'; puts '[]'\n")
+    pane('hook', 'start')
+    pane('hook', 'start', input: { 'source' => 'compact' })
+    refute File.exist?("#{@root}/listed")
+    pane('next')
+    shown
+    pane('answer', utter('chosen'))
+    File.unlink("#{@root}/listed")
+    pane('hook', 'start')
+    refute File.exist?("#{@root}/listed")
+    %w[compact clear].each do |source|
+      pane('hook', 'start', input: { 'source' => source })
+      assert File.exist?("#{@root}/listed")
+      File.unlink("#{@root}/listed")
+    end
+  end
+
+  def test_background_excludes_frontmatter_question_and_notes
+    second = next_topic
+    path = "#{@root}/store/#{second}.md"
+    text = File.read(path).sub('SECRET BODY', "CONTEXT\nDISTINCT NEXT QUESTION\n" + '長' * 700)
+    File.write(path, text)
+    open_item
+    pane('next')
+    shown
+    output = pane('answer', utter('chosen'))
+    assert_brief(output, second)
+    assert_includes output, 'CONTEXT'
+    refute_includes output, 'updated:'
+    refute_includes output, 'やりとり'
+    assert_equal 600, output.lines.find { |line| line.start_with?('背景: ') }.delete_prefix('背景: ').strip.size
   end
 end
