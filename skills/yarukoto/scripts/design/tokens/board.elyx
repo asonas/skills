@@ -1,0 +1,43 @@
+export color = tokens {
+  page: rgb(95.6863%, 96.0784%, 97.6471%),
+  surface: .white,
+  ink: rgb(9.8039%, 12.9412%, 20.3922%),
+  secondary: rgb(32.549%, 37.2549%, 45.8824%),
+  line: rgb(87.0588%, 88.6274%, 92.549%),
+  control: rgb(52.9412%, 57.2549%, 65.4902%),
+  accent: rgb(27.8431%, 27.8431%, 78.8235%),
+  accentText: rgb(21.9608%, 21.9608%, 68.6275%),
+  tint: rgb(94.1176%, 94.1176%, 100%),
+  focus: rgb(9.0196%, 27.451%, 78.4314%),
+  late: rgb(67.0588%, 14.1176%, 20%),
+  lateBg: rgb(100%, 94.1176%, 94.5098%),
+  today: rgb(51.7647%, 27.0588%, 0%),
+  todayBg: rgb(100%, 95.2941%, 85.098%),
+  neutral: rgb(90.5882%, 91.7647%, 94.5098%)
+}
+
+export size = tokens {
+  caption: 13,
+  body: 15,
+  query: 17,
+  heading: 20,
+  title: 24
+}
+
+export space = tokens {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 24,
+  xxl: 32,
+  touch: 44
+}
+
+export radius = tokens {
+  small: 6,
+  control: 10,
+  card: 12,
+  panel: 16,
+  pill: 24
+}

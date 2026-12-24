@@ -1,0 +1,1721 @@
+import "design/icons/logo.svg" as logo
+import "design/icons/search.svg" as search
+import "design/icons/add.svg" as plus
+import "design/icons/arrow.svg" as arrow
+import "design/icons/asks.svg" as ask
+import "design/icons/todo.svg" as todo
+import "design/icons/doing.svg" as doing
+import "design/icons/proposed.svg" as idea
+import "design/icons/waiting.svg" as wait
+import "design/icons/bot.svg" as bot
+import "design/icons/personal.svg" as person
+import "design/icons/more.svg" as dots
+import "design/icons/copy.svg" as copyGlyph
+
+overview = frame {
+  left: 0px,
+  top: 0px,
+  width: 1512px,
+  height: 982px,
+  fill: rgb(95.6863%, 96.0784%, 97.6471%),
+  overflow: .clip,
+  children: [
+    strip,
+    bar,
+    paper,
+    questions,
+    plan,
+    progress,
+    proposals,
+    waiting,
+    banner,
+    selection
+  ],
+
+  bar = frame {
+    left: 0px,
+    top: 0px,
+    width: 1512px,
+    height: 80px,
+    children: [title, date, scope, finished, find, add, overview.mark],
+
+    title = text {
+      left: 80px,
+      top: 24px,
+      fill: rgb(9.8039%, 12.9412%, 20.3922%),
+      contents: "やること",
+      font-size: 22,
+      font-family: "Hiragino Sans",
+      font-style: "W6"
+    }
+
+    date = text {
+      left: 192px,
+      top: 31px,
+      fill: rgb(34.5098%, 38.0392%, 46.2745%),
+      contents: "12月24日（木）",
+      font-size: 14,
+      font-family: "Hiragino Sans",
+      font-style: "W4"
+    }
+  }
+
+  scope = frame {
+    left: 413px,
+    top: 19px,
+    height: 42px,
+    layout: {stack: {align-items: .center, item-gap: 24px}},
+    children: [active, work, overview.personal, overview.other],
+
+    active = frame {
+      height: 42px,
+      layout: {stack: {align-items: .center}},
+      corner-radius: 10px,
+      padding: [0px, 18px],
+      children: label,
+
+      label = text {
+        fill: rgb(25.098%, 24.7059%, 74.902%),
+        contents: "すべて",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W6"
+      }
+    }
+
+    work = text : bar.date {
+      contents: "仕事"
+    }
+  }
+
+  finished = frame {
+    left: 870px,
+    top: 19px,
+    height: 42px,
+    layout: {stack: {align-items: .center, item-gap: 9px}},
+    children: [switcher, label],
+
+    switcher = frame {
+      width: 34px,
+      height: 20px,
+      fill: rgb(46.6667%, 50.5882%, 59.2157%),
+      corner-radius: 12px,
+      children: knob,
+
+      knob = shape {
+        left: 2px,
+        top: 2px,
+        width: 16px,
+        height: 16px,
+        fill: .white,
+        type: .ellipse
+      }
+    }
+
+    label = text : bar.date {
+      contents: "完了・取り消しも表示",
+      font-size: 13
+    }
+  }
+
+  find = frame {
+    left: 1080px,
+    top: 19px,
+    width: 282px,
+    height: 42px,
+    layout: {stack: {align-items: .center, item-gap: 10px}},
+    fill: rgb(96.4706%, 96.8627%, 98.0392%),
+    border: rgb(85.8824%, 87.451%, 90.5882%),
+    corner-radius: 10px,
+    padding: [0px, 14px],
+    children: [glass, hint],
+
+    glass = asset {
+      width: 19px,
+      height: 19px,
+      fill: rgb(34.5098%, 38.0392%, 46.2745%),
+      contents: search
+    }
+
+    hint = text : bar.date {
+      contents: "検索"
+    }
+  }
+
+  add = frame {
+    left: 1378px,
+    top: 19px,
+    width: 102px,
+    height: 42px,
+    layout: {
+      stack: {justify-content: .center, align-items: .center, item-gap: 6px}
+    },
+    fill: rgb(12.549%, 15.6863%, 22.7451%),
+    corner-radius: 10px,
+    children: [glyph, label],
+
+    glyph = asset {
+      width: 20px,
+      height: 20px,
+      fill: .white,
+      contents: plus
+    }
+
+    label = text : scope.active.label {
+      contents: "追加",
+      fill[0].color: .white
+    }
+  }
+
+  questions = frame {
+    left: 32px,
+    top: 108px,
+    width: 722px,
+    height: 842px,
+    layout: {stack: {direction: .column}},
+    corner-radius: 18px,
+    overflow: .clip,
+    children: [heading, first, second, third, fourth, fifth, sixth, seventh],
+
+    heading = frame {
+      width: 100%,
+      height: 72px,
+      children: [count, overview.bubble, overview.label, overview.note],
+
+      count = frame {
+        left: 236px,
+        top: 21px,
+        width: 30px,
+        height: 30px,
+        layout: {stack: {justify-content: .center, align-items: .center}},
+        fill: .white,
+        corner-radius: 15px,
+        children: num,
+
+        num = text {
+          fill: rgb(22.3529%, 22.3529%, 69.4118%),
+          contents: "7",
+          font-size: 16,
+          font-style: "Bold"
+        }
+      }
+    }
+
+    first = frame {
+      width: 100%,
+      height: 110px,
+      border: {color: rgb(89.4118%, 90.1961%, 93.3333%), sides: .bottom},
+      children: [metaLine, query, task, go],
+
+      metaLine = text : bar.date {
+        left: 24px,
+        top: 16px,
+        contents: "質問 3     /     個人   ·   example/recorder",
+        font-size: 13,
+        subrange[0].fill[0].color: rgb(26.6667%, 26.6667%, 74.5098%),
+        subrange[0].font-style: "W6",
+        subrange[0].range: [0, 4]
+      }
+
+      query = text : bar.title {
+        left: 24px,
+        top: 42px,
+        contents: "古い録音を月ごとに畳んでよいか決めてほしい。",
+        font-size: 17
+      }
+
+      task = text : bar.date {
+        left: 24px,
+        top: 74px,
+        contents: "録音の一覧を日付ごとにまとめる",
+        font-size: 13
+      }
+
+      go = frame {
+        top: 34px,
+        right: 18px,
+        height: 42px,
+        layout: {stack: {align-items: .center, item-gap: 4px}},
+        fill: rgb(94.1176%, 94.1176%, 100%),
+        corner-radius: 9px,
+        padding: [0px, 12px],
+        children: [label, chev],
+
+        label = text : scope.active.label {
+          contents: "選択肢 3 件",
+          font-size: 13
+        }
+
+        chev = asset {
+          width: 16px,
+          height: 16px,
+          fill: rgb(25.4902%, 24.7059%, 71.3726%),
+          contents: arrow
+        }
+      }
+    }
+  }
+
+  second = frame : questions.first {
+    metaLine {
+      contents: "質問 5     /     仕事   ·   example/billing"
+    }
+
+    query {
+      contents: "branch add-ownerName を push してよいか"
+    }
+
+    task {
+      contents: "請求書の PDF に担当者名を出す"
+    }
+
+    go {
+      label {
+        contents: "質問を開く"
+      }
+    }
+  }
+
+  third = frame : questions.first {
+    metaLine {
+      contents: "質問 1     /     個人   ·   example/config"
+    }
+
+    query {
+      contents: "バックアップの保存先はどちらにしますか？"
+    }
+
+    task {
+      contents: "設定ファイルを自動で保存する"
+    }
+
+    go {
+      label {
+        contents: "選択肢 2 件"
+      }
+    }
+  }
+
+  fourth = frame : questions.first {
+    metaLine {
+      contents: "質問 2     /     仕事   ·   example/docs"
+    }
+
+    query {
+      contents: "公開前のページも検索対象に含めますか？"
+    }
+
+    task {
+      contents: "社内ドキュメントの検索を改善する"
+    }
+
+    go {
+      label {
+        contents: "質問を開く"
+      }
+    }
+  }
+
+  fifth = frame : questions.first {
+    metaLine {
+      contents: "質問 4     /     個人   ·   example/recorder"
+    }
+
+    query {
+      contents: "録音の形式は m4a のままでよいですか？"
+    }
+
+    task {
+      contents: "音声ファイルの書き出しに対応する"
+    }
+
+    go {
+      label {
+        contents: "質問を開く"
+      }
+    }
+  }
+
+  sixth = frame : questions.first {
+    metaLine {
+      contents: "質問 6     /     仕事   ·   example/billing"
+    }
+
+    query {
+      contents: "端数は切り捨てと四捨五入のどちらにしますか？"
+    }
+
+    task {
+      contents: "消費税の計算方法を統一する"
+    }
+
+    go {
+      label {
+        contents: "選択肢 2 件"
+      }
+    }
+  }
+
+  seventh = frame : questions.first {
+    metaLine {
+      contents: "質問 7     /     個人   ·   example/notes"
+    }
+
+    query {
+      contents: "重複するメモは新しい方だけ残してよいですか？"
+    }
+
+    task {
+      contents: "メモのインポート処理を見直す"
+    }
+
+    go {
+      label {
+        contents: "質問を開く"
+      }
+    }
+  }
+
+  plan = frame {
+    left: 782px,
+    top: 108px,
+    width: 337px,
+    layout: {stack: {direction: .column, item-gap: 8px}},
+    children: [
+      heading,
+      late,
+      overview.today,
+      overview.bank,
+      overview.mail,
+      overview.book
+    ],
+
+    heading = frame {
+      height: 42px,
+      layout: {stack: {align-items: .center, item-gap: 9px}},
+      children: [glyph, label, count],
+
+      glyph = asset {
+        width: 21px,
+        height: 21px,
+        fill: rgb(21.5686%, 25.8824%, 34.902%),
+        contents: todo
+      }
+
+      label = text : bar.title {
+        contents: "やる",
+        font-size: 18
+      }
+
+      count = frame : questions.heading.count {
+        width: 24px,
+        height: 24px,
+        fill[0].color: rgb(88.6274%, 89.8039%, 92.9412%),
+
+        num {
+          fill[0].color: rgb(28.2353%, 32.1569%, 41.1765%),
+          contents: "5",
+          font-size: 13
+        }
+      }
+    }
+
+    late = frame {
+      width: 100%,
+      layout: {stack: {direction: .column, item-gap: 6px}},
+      fill: .white,
+      border: rgb(88.2353%, 89.4118%, 92.1569%),
+      corner-radius: 11px,
+      padding: [12px, 16px],
+      children: [name, info, menu, urgent],
+
+      name = text : bar.date {
+        width: 266px,
+        contents: "歯医者を予約する",
+        font-size: 15,
+        font-style: "W5",
+        line-height: 1.45,
+        fill[0].color: rgb(12.1569%, 15.6863%, 23.5294%)
+      }
+
+      info = text : bar.date {
+        contents: "                  ·    個人",
+        font-size: 12,
+        subrange[0].fill[0].color: rgb(34.5098%, 38.0392%, 46.2745%),
+        subrange[0].range: [0, 5]
+      }
+
+      menu = asset {
+        top: 13px,
+        right: 14px,
+        width: 18px,
+        height: 18px,
+        ignore-stack: .true,
+        fill: rgb(41.1765%, 45.098%, 53.3333%),
+        contents: dots
+      }
+    }
+  }
+
+  progress = frame {
+    left: 1143px,
+    top: 108px,
+    width: 337px,
+    layout: {stack: {direction: .column, item-gap: 8px}},
+    children: [
+      doingHead,
+      path,
+      overview.onboard,
+      overview.test,
+      overview.sync,
+      overview.fix,
+      overview.writeup,
+      overview.backup
+    ],
+
+    path = frame {
+      width: 100%,
+      layout: {stack: {direction: .column, item-gap: 10px}},
+      fill: .white,
+      border: rgb(88.2353%, 89.4118%, 92.1569%),
+      corner-radius: 11px,
+      padding: [14px, 16px],
+      children: [name, info, menu],
+
+      name = text : plan.late.name {
+        contents: "設定画面で /Users/example/Library/Application Support 以下の長いパスが切れる問題を直す"
+      }
+
+      info = frame {
+        layout: {stack: {align-items: .center, item-gap: 6px}},
+        children: [who, repo],
+
+        who = asset {
+          width: 17px,
+          height: 17px,
+          fill: rgb(31.7647%, 36.4706%, 44.7059%),
+          contents: bot
+        }
+
+        repo = text : bar.date {
+          contents: "エージェント    ·    example/recorder",
+          font-size: 12
+        }
+      }
+
+      menu = asset : plan.late.menu {
+        top: 13px,
+        right: 14px
+      }
+    }
+  }
+
+  proposals = frame {
+    left: 782px,
+    top: 607px,
+    width: 337px,
+    layout: {stack: {direction: .column, item-gap: 8px}},
+    children: [heading, config, docs],
+
+    heading = frame : plan.heading {
+      glyph {
+        contents: idea
+      }
+
+      label {
+        contents: "提案"
+      }
+
+      count {
+        num {
+          contents: "2"
+        }
+      }
+    }
+
+    config = frame : plan.late {
+      urgent {
+        display: .none
+      }
+
+      info {
+        contents: "個人    ·    example/config"
+      }
+
+      name {
+        contents: "使っていないシェルの設定を消す"
+      }
+    }
+
+    docs = frame : plan.late {
+      urgent {
+        display: .none
+      }
+
+      info {
+        contents: "仕事    ·    example/docs"
+      }
+
+      name {
+        contents: "よくある質問を一覧にする"
+      }
+    }
+  }
+
+  waiting = frame {
+    left: 1143px,
+    top: 810px,
+    width: 337px,
+    layout: {stack: {direction: .column, item-gap: 8px}},
+    children: [heading, legal],
+
+    heading = frame : plan.heading {
+      glyph {
+        contents: wait
+      }
+
+      label {
+        contents: "待ち"
+      }
+
+      count {
+        num {
+          contents: "1"
+        }
+      }
+    }
+
+    legal = frame : plan.late {
+      urgent {
+        display: .none
+      }
+
+      info {
+        contents: "12/28    ·    仕事    ·    example/billing"
+      }
+
+      name {
+        contents: "帳票の文言を法務に確認してもらう"
+      }
+    }
+  }
+
+  bubble = asset {
+    left: 24px,
+    top: 23px,
+    width: 26px,
+    height: 26px,
+    fill: .white,
+    contents: ask
+  }
+
+  label = text {
+    left: 62px,
+    top: 21px,
+    fill: .white,
+    contents: "あなたの判断待ち",
+    font-size: 20,
+    font-family: "Hiragino Sans",
+    font-style: "W6"
+  }
+
+  note = text {
+    top: 27px,
+    right: 24px,
+    fill: .white,
+    contents: "質問を開いて、端末で回答",
+    font-size: 13,
+    font-family: "Hiragino Sans",
+    font-style: "W4"
+  }
+
+  urgent = text {
+    left: 13px,
+    bottom: 12px,
+    ignore-stack: .true,
+    fill: rgb(70.9804%, 16.8627%, 21.5686%),
+    contents: "3 日過ぎ",
+    font-size: 12,
+    font-family: "Hiragino Sans",
+    font-style: "W6"
+  }
+
+  banner = frame {
+    left: 32px,
+    top: 108px,
+    width: 722px,
+    height: 72px,
+    layout: {stack: {align-items: .center, item-gap: 12px}},
+    fill: rgb(27.8431%, 27.8431%, 78.8235%),
+    corner-radius: [18px, 18px, 0px, 0px],
+    padding: [0px, 24px],
+    children: [bubble, label, count, note],
+
+    bubble = asset {
+      width: 26px,
+      height: 26px,
+      fill: .white,
+      contents: ask
+    }
+
+    label = text {
+      fill: .white,
+      contents: "あなたの判断待ち",
+      font-size: 20,
+      font-family: "Hiragino Sans",
+      font-style: "W6"
+    }
+
+    count = frame : questions.heading.count {}
+
+    note = text {
+      top: 27px,
+      right: 24px,
+      ignore-stack: .true,
+      fill: .white,
+      contents: "質問を開いて、端末で回答",
+      font-size: 13,
+      font-family: "Hiragino Sans",
+      font-style: "W4"
+    }
+  }
+
+  selection = shape {
+    left: 413px,
+    top: 19px,
+    width: 78px,
+    height: 42px,
+    border: rgb(32.549%, 32.549%, 73.7255%),
+    type: .rect,
+    corner-radius: 10px
+  }
+
+  mark = frame {
+    left: 32px,
+    top: 22px,
+    width: 36px,
+    height: 36px,
+    fill: rgb(29.4118%, 29.4118%, 82.3529%),
+    corner-radius: 11px,
+    children: symbol,
+
+    symbol = asset {
+      left: 3px,
+      top: 3px,
+      width: 30px,
+      height: 30px,
+      fill: .white,
+      contents: logo
+    }
+  }
+
+  personal = text : bar.date {
+    contents: "個人"
+  }
+
+  other = text : bar.date {
+    contents: "未分類"
+  }
+
+  today = frame : plan.late {
+    info {
+      subrange[0].range: [0, 2],
+      subrange[0].fill[0].color: rgb(57.2549%, 31.3726%, 0%),
+      subrange[0].font-style: "W6",
+      contents: "今日    ·    仕事"
+    }
+
+    urgent {
+      display: .none
+    }
+
+    name {
+      contents: "四半期の振り返りの資料を読んで、自分のチームに関わる論点を 3 つに絞る"
+    }
+  }
+
+  bank = frame : plan.late {
+    urgent {
+      display: .none
+    }
+
+    name {
+      contents: "交通費を精算する"
+    }
+
+    info {
+      contents: "12/25    ·    仕事"
+    }
+  }
+
+  mail = frame : plan.late {
+    urgent {
+      display: .none
+    }
+
+    name {
+      contents: "年末の予定を家族に送る"
+    }
+
+    info {
+      contents: "12/27    ·    個人"
+    }
+  }
+
+  book = frame : plan.late {
+    urgent {
+      display: .none
+    }
+
+    name {
+      contents: "図書館の本を返す"
+    }
+
+    info {
+      contents: "12/28    ·    個人"
+    }
+  }
+
+  doingHead = frame : plan.heading {
+    glyph {
+      contents: doing
+    }
+
+    count {
+      num {
+        contents: "7"
+      }
+    }
+
+    label {
+      contents: "やってる"
+    }
+  }
+
+  onboard = frame : progress.path {
+    info {
+      who {
+        contents: person
+      }
+
+      repo {
+        contents: "自分    ·    仕事",
+        font-style: "W6"
+      }
+    }
+
+    name {
+      contents: "新しいメンバーの受け入れ準備をする"
+    }
+  }
+
+  test = frame : progress.path {
+    name {
+      contents: "請求書のテストを追加する"
+    }
+
+    info {
+      repo {
+        contents: "エージェント    ·    example/billing"
+      }
+    }
+  }
+
+  sync = frame : progress.path {
+    name {
+      contents: "メモを端末間で同期する"
+    }
+
+    info {
+      repo {
+        contents: "エージェント    ·    example/notes"
+      }
+    }
+  }
+
+  fix = frame : progress.path {
+    name {
+      contents: "ヘルプのリンク切れを直す"
+    }
+
+    info {
+      repo {
+        contents: "エージェント    ·    example/docs"
+      }
+    }
+  }
+
+  writeup = frame : progress.path {
+    info {
+      who {
+        contents: person
+      }
+
+      repo {
+        contents: "自分    ·    仕事",
+        font-style: "W6"
+      }
+    }
+
+    name {
+      contents: "会議の議事録をまとめる"
+    }
+  }
+
+  backup = frame : progress.path {
+    name {
+      contents: "録音のバックアップを検証する"
+    }
+  }
+
+  paper = shape {
+    left: 32px,
+    top: 108px,
+    width: 722px,
+    height: 842px,
+    fill: .white,
+    border: rgb(81.1765%, 82.7451%, 92.9412%),
+    type: .rect,
+    corner-radius: 18px
+  }
+
+  strip = shape {
+    left: 0px,
+    top: 0px,
+    width: 1512px,
+    height: 80px,
+    fill: .white,
+    type: .rect
+  }
+}
+
+focus = frame : overview {
+  left: 0px,
+  top: 1200px,
+  fill[0].color: rgb(95.6863%, 96.4706%, 95.6863%),
+  overrides: [
+    insert(mint, after = overview.selection),
+    insert(reader, after = mint)
+  ],
+
+  selection {
+    border[0].color: rgb(7.0588%, 39.2157%, 31.7647%)
+  }
+
+  bar {
+    scope {
+      active {
+        label {
+          fill[0].color: rgb(7.0588%, 34.902%, 27.0588%)
+        }
+      }
+    }
+
+    mark {
+      fill[0].color: rgb(7.0588%, 39.2157%, 31.7647%)
+    }
+  }
+
+  waiting {
+    left: 1136px,
+    top: 496px,
+    width: 344px
+  }
+
+  proposals {
+    left: 768px,
+    top: 496px,
+    width: 344px
+  }
+
+  progress {
+    left: 400px,
+    top: 496px,
+    width: 344px
+  }
+
+  plan {
+    left: 32px,
+    top: 496px,
+    width: 344px
+  }
+
+  banner {
+    display: .none
+  }
+
+  questions {
+    display: .none
+  }
+
+  paper {
+    display: .none
+  }
+
+  reader = frame {
+    left: 32px,
+    top: 108px,
+    width: 1448px,
+    height: 360px,
+    corner-radius: 20px,
+    children: [
+      tag,
+      metaLine,
+      question,
+      task,
+      options,
+      reason,
+      action,
+      tip,
+      queue
+    ],
+
+    tag = frame {
+      left: 32px,
+      top: 24px,
+      height: 32px,
+      layout: {stack: {align-items: .center, item-gap: 8px}},
+      fill: rgb(7.451%, 38.4314%, 30.5882%),
+      corner-radius: 8px,
+      padding: [0px, 12px],
+      children: [glyph, label],
+
+      glyph = asset {
+        width: 18px,
+        height: 18px,
+        fill: .white,
+        contents: ask
+      }
+
+      label = text {
+        fill: .white,
+        contents: "あなたの判断待ち   7",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W6"
+      }
+    }
+
+    metaLine = text {
+      left: 246px,
+      top: 31px,
+      fill: rgb(14.1176%, 36.4706%, 31.3726%),
+      contents: "質問 3    /    個人   ·   example/recorder",
+      font-size: 14,
+      font-family: "Hiragino Sans",
+      font-style: "W5"
+    }
+
+    question = text {
+      left: 32px,
+      top: 75px,
+      fill: rgb(7.0588%, 23.9216%, 19.6078%),
+      contents: "古い録音を月ごとに畳んでよいか決めてほしい。",
+      font-size: 24,
+      font-family: "Hiragino Sans",
+      font-style: "W6"
+    }
+
+    task = text {
+      left: 32px,
+      top: 117px,
+      fill: rgb(21.1765%, 37.2549%, 33.3333%),
+      contents: "録音の一覧を日付ごとにまとめる",
+      font-size: 14,
+      font-family: "Hiragino Sans",
+      font-style: "W4"
+    }
+
+    options = frame {
+      left: 32px,
+      top: 165px,
+      layout: {stack: {item-gap: 12px}},
+      children: [a, b, c],
+
+      a = frame {
+        height: 53px,
+        layout: {stack: {align-items: .center, item-gap: 12px}},
+        fill: .white,
+        corner-radius: 10px,
+        padding: [0px, 16px],
+        children: [code, value],
+
+        code = text {
+          fill: rgb(7.451%, 38.4314%, 30.5882%),
+          contents: "A",
+          font-size: 16,
+          font-style: "Bold"
+        }
+
+        value = text {
+          fill: rgb(8.6275%, 24.7059%, 20%),
+          contents: "3 か月より前を畳む",
+          font-size: 15,
+          font-family: "Hiragino Sans",
+          font-style: "W5"
+        }
+      }
+
+      b = frame : a {
+        code {
+          contents: "B"
+        }
+
+        value {
+          contents: "全部開いておく"
+        }
+      }
+
+      c = frame : a {
+        code {
+          contents: "C"
+        }
+
+        value {
+          contents: "件数が 50 を超えた時だけ畳む"
+        }
+      }
+    }
+
+    reason = text {
+      left: 32px,
+      top: 238px,
+      fill: rgb(14.5098%, 33.7255%, 28.2353%),
+      subrange: {range: [0, 5], font-style: "W6"},
+      contents: "推奨  A     最近の録音を探す時に、縦に長くならないため。",
+      font-size: 15,
+      font-family: "Hiragino Sans",
+      font-style: "W4"
+    }
+
+    action = frame {
+      left: 32px,
+      top: 286px,
+      height: 46px,
+      layout: {stack: {align-items: .center, item-gap: 9px}},
+      fill: rgb(6.2745%, 36.8627%, 28.6275%),
+      corner-radius: 10px,
+      padding: [0px, 18px],
+      children: [glyph, label],
+
+      glyph = asset {
+        width: 18px,
+        height: 18px,
+        fill: .white,
+        contents: copyGlyph
+      }
+
+      label = text {
+        fill: .white,
+        contents: "質問番号をコピー",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W6"
+      }
+    }
+
+    tip = text {
+      left: 236px,
+      top: 299px,
+      fill: rgb(21.1765%, 37.2549%, 33.3333%),
+      contents: "回答は端末で入力してください",
+      font-size: 14,
+      font-family: "Hiragino Sans",
+      font-style: "W4"
+    }
+
+    queue = frame {
+      top: 12px,
+      right: 12px,
+      width: 526px,
+      height: 336px,
+      layout: {stack: {direction: .column}},
+      fill: .white,
+      corner-radius: 14px,
+      padding: [14px, 20px],
+      children: [heading, b, c, d, e, f, g],
+
+      heading = text {
+        height: 38px,
+        fill: rgb(20.3922%, 32.9412%, 28.2353%),
+        contents: "ほかの質問   6",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W6",
+        vertical-align: .center
+      }
+
+      b = frame {
+        width: 100%,
+        height: 45px,
+        layout: {stack: {align-items: .center, item-gap: 12px}},
+        border: {color: rgb(89.4118%, 92.549%, 90.9804%), sides: .top},
+        children: [num, query, chev],
+
+        num = text {
+          fill: rgb(15.6863%, 44.3137%, 36.4706%),
+          contents: "05",
+          font-size: 13,
+          font-style: "Bold"
+        }
+
+        query = text {
+          fill: rgb(11.3725%, 20.3922%, 16.8627%),
+          contents: "branch add-ownerName を push してよいか",
+          font-size: 14,
+          font-family: "Hiragino Sans",
+          font-style: "W4"
+        }
+
+        chev = asset {
+          top: 14px,
+          right: 0px,
+          width: 16px,
+          height: 16px,
+          ignore-stack: .true,
+          fill: rgb(32.9412%, 41.1765%, 36.4706%),
+          contents: arrow
+        }
+      }
+
+      c = frame : b {
+        num {
+          contents: "01"
+        }
+
+        query {
+          contents: "バックアップの保存先はどちらにしますか？"
+        }
+      }
+
+      d = frame : b {
+        num {
+          contents: "02"
+        }
+
+        query {
+          contents: "公開前のページも検索対象に含めますか？"
+        }
+      }
+
+      e = frame : b {
+        num {
+          contents: "04"
+        }
+
+        query {
+          contents: "録音の形式は m4a のままでよいですか？"
+        }
+      }
+
+      f = frame : b {
+        num {
+          contents: "06"
+        }
+
+        query {
+          contents: "端数は切り捨てと四捨五入のどちらにしますか？"
+        }
+      }
+
+      g = frame : b {
+        num {
+          contents: "07"
+        }
+
+        query {
+          contents: "重複するメモは新しい方だけ残してよいですか？"
+        }
+      }
+    }
+  }
+
+  mint = shape {
+    left: 32px,
+    top: 108px,
+    width: 1448px,
+    height: 360px,
+    fill: rgb(87.8431%, 94.902%, 91.7647%),
+    border: rgb(76.0784%, 87.0588%, 81.9608%),
+    type: .rect,
+    corner-radius: 20px
+  }
+}
+
+phone = frame {
+  left: 1816px,
+  top: 0px,
+  width: 390px,
+  height: 844px,
+  fill: rgb(95.6863%, 96.0784%, 97.6471%),
+  overflow: .clip,
+  children: [bar, panel],
+
+  bar = frame {
+    left: 0px,
+    top: 0px,
+    width: 390px,
+    height: 112px,
+    fill: .white,
+    children: [mark, title, date, find, more, add, filters],
+
+    mark = frame {
+      left: 16px,
+      top: 17px,
+      width: 30px,
+      height: 30px,
+      fill: rgb(27.8431%, 27.8431%, 78.8235%),
+      corner-radius: 9px,
+      children: symbol,
+
+      symbol = asset {
+        left: 2px,
+        top: 2px,
+        width: 26px,
+        height: 26px,
+        fill: .white,
+        contents: logo
+      }
+    }
+
+    title = text {
+      left: 55px,
+      top: 19px,
+      fill: rgb(9.8039%, 12.9412%, 20.3922%),
+      contents: "やること",
+      font-size: 18,
+      font-family: "Hiragino Sans",
+      font-style: "W6"
+    }
+
+    date = text {
+      left: 141px,
+      top: 23px,
+      fill: rgb(34.5098%, 38.0392%, 46.2745%),
+      contents: "12/24（木）",
+      font-size: 12,
+      font-family: "Hiragino Sans",
+      font-style: "W4"
+    }
+
+    find = asset {
+      left: 233px,
+      top: 21px,
+      width: 22px,
+      height: 22px,
+      fill: rgb(14.902%, 20%, 29.4118%),
+      contents: search
+    }
+
+    more = asset {
+      left: 279px,
+      top: 21px,
+      width: 22px,
+      height: 22px,
+      fill: rgb(14.902%, 20%, 29.4118%),
+      contents: dots
+    }
+
+    add = frame {
+      left: 332px,
+      top: 11px,
+      width: 42px,
+      height: 42px,
+      fill: rgb(12.549%, 15.6863%, 22.7451%),
+      corner-radius: 12px,
+      children: glyph,
+
+      glyph = asset {
+        left: 10px,
+        top: 10px,
+        width: 22px,
+        height: 22px,
+        fill: .white,
+        contents: plus
+      }
+    }
+
+    filters = frame {
+      left: 16px,
+      top: 62px,
+      layout: {stack: {align-items: .center, item-gap: 30px}},
+      children: [tab, work, mine, other],
+
+      tab = frame {
+        width: 86px,
+        height: 42px,
+        layout: {stack: {justify-content: .center, align-items: .center}},
+        fill: rgb(92.549%, 92.549%, 100%),
+        corner-radius: 10px,
+        children: label,
+
+        label = text {
+          fill: rgb(21.9608%, 21.9608%, 72.9412%),
+          contents: "すべて",
+          font-size: 14,
+          font-family: "Hiragino Sans",
+          font-style: "W6"
+        }
+      }
+
+      work = text {
+        fill: rgb(26.6667%, 31.3726%, 40.3922%),
+        contents: "仕事",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W4"
+      }
+
+      mine = text {
+        fill: rgb(26.6667%, 31.3726%, 40.3922%),
+        contents: "個人",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W4"
+      }
+
+      other = text {
+        fill: rgb(26.6667%, 31.3726%, 40.3922%),
+        contents: "未分類",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W4"
+      }
+    }
+  }
+
+  panel = frame {
+    left: 12px,
+    top: 128px,
+    width: 366px,
+    layout: {stack: {direction: .column}},
+    fill: .white,
+    corner-radius: 14px,
+    children: [heading, a, b, c, d, e, f, g],
+
+    heading = frame {
+      width: 366px,
+      height: 62px,
+      layout: {stack: {align-items: .center, item-gap: 9px}},
+      fill: rgb(27.8431%, 27.8431%, 78.8235%),
+      corner-radius: [14px, 14px, 0px, 0px],
+      padding: [0px, 16px],
+      children: [glyph, label, num],
+
+      glyph = asset {
+        width: 23px,
+        height: 23px,
+        fill: .white,
+        contents: ask
+      }
+
+      label = text {
+        fill: .white,
+        contents: "あなたの判断待ち",
+        font-size: 17,
+        font-family: "Hiragino Sans",
+        font-style: "W6"
+      }
+
+      num = text {
+        fill: .white,
+        contents: "7 件",
+        font-size: 14,
+        font-family: "Hiragino Sans",
+        font-style: "W6"
+      }
+    }
+
+    a = frame {
+      width: 366px,
+      height: 124px,
+      border: {color: rgb(87.0588%, 88.6274%, 92.1569%), sides: .bottom},
+      children: [metaLine, question, detail, chev],
+
+      metaLine = text {
+        left: 16px,
+        top: 14px,
+        fill: rgb(25.4902%, 25.4902%, 72.549%),
+        contents: "質問 3    /    example/recorder",
+        font-size: 13,
+        font-family: "Hiragino Sans",
+        font-style: "W5"
+      }
+
+      question = text {
+        left: 16px,
+        top: 40px,
+        width: 304px,
+        fill: rgb(9.8039%, 12.9412%, 20.3922%),
+        contents: "古い録音を月ごとに畳んでよいか決めてほしい。",
+        font-size: 16,
+        font-family: "Hiragino Sans",
+        font-style: "W6",
+        line-height: 1.45
+      }
+
+      detail = text {
+        left: 16px,
+        top: 91px,
+        fill: rgb(25.4902%, 25.4902%, 72.549%),
+        contents: "選択肢 3 件を見る",
+        font-size: 13,
+        font-family: "Hiragino Sans",
+        font-style: "W5"
+      }
+
+      chev = asset {
+        top: 49px,
+        right: 12px,
+        width: 20px,
+        height: 20px,
+        fill: rgb(27.8431%, 27.8431%, 78.8235%),
+        contents: arrow
+      }
+    }
+
+    b = frame : a {
+      height: 98px,
+
+      chev {
+        top: 39px
+      }
+
+      detail {
+        display: .none
+      }
+
+      metaLine {
+        contents: "質問 5    /    example/billing"
+      }
+
+      question {
+        contents: "branch add-ownerName を push してよいか"
+      }
+    }
+
+    c = frame : a {
+      metaLine {
+        contents: "質問 1    /    example/config"
+      }
+
+      question {
+        contents: "バックアップの保存先はどちらにしますか？"
+      }
+
+      detail {
+        contents: "選択肢 2 件を見る"
+      }
+    }
+
+    d = frame : a {
+      height: 98px,
+
+      chev {
+        top: 39px
+      }
+
+      detail {
+        display: .none
+      }
+
+      metaLine {
+        contents: "質問 2    /    example/docs"
+      }
+
+      question {
+        contents: "公開前のページも検索対象に含めますか？"
+      }
+    }
+
+    e = frame : a {
+      height: 98px,
+
+      chev {
+        top: 39px
+      }
+
+      detail {
+        display: .none
+      }
+
+      metaLine {
+        contents: "質問 4    /    example/recorder"
+      }
+
+      question {
+        contents: "録音の形式は m4a のままでよいですか？"
+      }
+    }
+
+    f = frame : a {
+      metaLine {
+        contents: "質問 6    /    example/billing"
+      }
+
+      question {
+        contents: "端数は切り捨てと四捨五入のどちらにしますか？"
+      }
+
+      detail {
+        contents: "選択肢 2 件を見る"
+      }
+    }
+
+    g = frame : a {
+      detail {
+        display: .none
+      }
+
+      metaLine {
+        contents: "質問 7    /    example/notes"
+      }
+
+      question {
+        contents: "重複するメモは新しい方だけ残してよいですか？"
+      }
+    }
+  }
+}
+
+readerPhone = frame {
+  left: 1816px,
+  top: 1200px,
+  width: 390px,
+  height: 844px,
+  fill: rgb(95.6863%, 96.4706%, 95.6863%),
+  overflow: .clip,
+  children: [bar, card, next],
+
+  bar = frame : phone.bar {
+    left: 0px,
+    top: 0px,
+
+    filters {
+      tab {
+        fill[0].color: rgb(87.8431%, 94.902%, 91.7647%),
+
+        label {
+          fill[0].color: rgb(6.2745%, 36.8627%, 28.6275%)
+        }
+      }
+    }
+
+    mark {
+      fill[0].color: rgb(7.451%, 38.4314%, 30.5882%)
+    }
+  }
+
+  card = frame {
+    left: 12px,
+    top: 128px,
+    width: 366px,
+    height: 542px,
+    fill: rgb(87.8431%, 94.902%, 91.7647%),
+    border: rgb(76.0784%, 87.0588%, 81.9608%),
+    corner-radius: 16px,
+    children: [tag, metaLine, question, task, options, reason, action, tip],
+
+    tag = frame : focus.reader.tag {
+      left: 18px,
+      top: 18px
+    }
+
+    metaLine = text : focus.reader.metaLine {
+      left: 18px,
+      top: 66px,
+      font-size: 13
+    }
+
+    question = text : focus.reader.question {
+      left: 18px,
+      top: 99px,
+      width: 330px,
+      font-size: 20,
+      line-height: 1.45
+    }
+
+    task = text : focus.reader.task {
+      left: 18px,
+      top: 165px,
+      font-size: 13
+    }
+
+    options = frame : focus.reader.options {
+      left: 18px,
+      top: 202px,
+      layout.stack.direction: .column,
+      layout.stack.item-gap: 6px,
+
+      a {
+        width: 330px,
+        height: 44px
+      }
+
+      b {
+        width: 330px,
+        height: 44px
+      }
+
+      c {
+        width: 330px,
+        height: 44px
+      }
+    }
+
+    reason = text : focus.reader.reason {
+      left: 18px,
+      top: 367px,
+      width: 330px,
+      font-size: 14,
+      line-height: 1.6
+    }
+
+    action = frame : focus.reader.action {
+      left: 18px,
+      top: 434px,
+      width: 330px,
+      layout.stack.justify-content: .center
+    }
+
+    tip = text : focus.reader.tip {
+      left: 18px,
+      top: 494px,
+      width: 330px,
+      font-size: 13,
+      align: .center
+    }
+  }
+
+  next = frame : focus.reader.queue {
+    left: 12px,
+    top: 686px,
+    width: 366px,
+    padding-top: 12px,
+    padding-left: 14px,
+    padding-bottom: 12px,
+    padding-right: 14px,
+
+    b {
+      chev {
+        top: 27px
+      }
+
+      query {
+        width: 268px,
+        line-height: 1.5
+      }
+
+      height: 70px
+    }
+
+    c {
+      query {
+        width: 268px,
+        line-height: 1.5
+      }
+
+      height: 70px
+    }
+  }
+}

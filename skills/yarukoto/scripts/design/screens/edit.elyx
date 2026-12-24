@@ -1,0 +1,353 @@
+import "design/tokens/board.elyx" as t
+import "design/components/board.elyx" as ui
+import "design/icons/bot.svg" as bot
+import "design/icons/down.svg" as down
+import "design/icons/calendar.svg" as calendar
+
+edit = frame {
+  left: 0px,
+  top: 0px,
+  width: 1100px,
+  height: 880px,
+  fill: t.color.page,
+  children: dialog,
+
+  dialog = frame {
+    left: 32px,
+    top: 32px,
+    width: 1036px,
+    height: 816px,
+    fill: .white,
+    border: t.color.line,
+    shadow: {
+      drop-shadow: {
+        color: rgb(9.4118%, 12.549%, 29.4118%, 7.0588%),
+        offset: point(0px, 8px),
+        blur-radius: 30px
+      }
+    },
+    corner-radius: 20px,
+    overflow: .clip,
+    children: [bar, form, chat, footer],
+
+    bar = frame {
+      left: 0px,
+      top: 0px,
+      width: 100%,
+      height: 80px,
+      layout: {stack: {justify-content: .space-between, align-items: .center}},
+      border: {color: t.color.line, sides: .bottom},
+      padding: [0px, 32px],
+      children: [title, close],
+
+      title = text : ui.strong {
+        contents: "項目を編集",
+        font-size: t.size.heading
+      }
+
+      close = frame : ui.quiet {
+        width: 44px,
+        padding-left: 0px,
+        padding-right: 0px,
+        fill[0].color: t.color.page,
+
+        label {
+          contents: "×",
+          font-size: 22,
+          fill[0].color: t.color.ink
+        }
+      }
+    }
+
+    form = frame {
+      left: 32px,
+      top: 104px,
+      width: 544px,
+      layout: {stack: {direction: .column, item-gap: 18px}},
+      children: [title, body, classification, schedule, url],
+
+      title = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 7px}},
+        children: [label, input],
+
+        label = text : ui.strong {
+          contents: "題名"
+        }
+
+        input = frame {
+          width: 100%,
+          height: 48px,
+          layout: {stack: {align-items: .center}},
+          border: t.color.control,
+          corner-radius: 9px,
+          padding: [0px, 14px],
+          children: value,
+
+          value = text : ui.body {
+            contents: "録音の一覧を日付ごとにまとめる"
+          }
+        }
+      }
+
+      body = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 7px}},
+        children: [label, input],
+
+        label = text : ui.strong {
+          contents: "本文"
+        }
+
+        input = frame {
+          width: 100%,
+          height: 172px,
+          layout: {stack: {direction: .column}},
+          border: t.color.control,
+          corner-radius: 9px,
+          padding: 14px,
+          children: value,
+
+          value = text : ui.body {
+            width: 100%,
+            contents: "最近の録音をすぐに見つけられるよう、一覧を日付ごとにまとめる。\n\n古い録音も、必要なときには日付から探せるようにする。",
+            line-height: 1.7
+          }
+        }
+      }
+
+      classification = frame {
+        layout: {stack: {item-gap: 16px}},
+        children: [area, kind],
+
+        area = frame {
+          width: 264px,
+          layout: {stack: {direction: .column, item-gap: 7px}},
+          children: [label, input],
+
+          label = text : ui.strong {
+            contents: "区分"
+          }
+
+          input = frame {
+            width: 100%,
+            height: 48px,
+            layout: {
+              stack: {justify-content: .space-between, align-items: .center}
+            },
+            border: t.color.control,
+            corner-radius: 9px,
+            padding: [0px, 14px],
+            children: [value, glyph],
+
+            value = text : ui.body {
+              contents: "個人"
+            }
+
+            glyph = asset {
+              width: 18px,
+              height: 18px,
+              fill: t.color.secondary,
+              contents: down
+            }
+          }
+        }
+
+        kind = frame : area {
+          label {
+            contents: "種類"
+          }
+
+          input {
+            value {
+              contents: "タスク"
+            }
+          }
+        }
+      }
+
+      schedule = frame {
+        layout: {stack: {item-gap: 16px}},
+        children: [status, date],
+
+        status = frame : classification.area {
+          label {
+            contents: "状態"
+          }
+
+          input {
+            value {
+              contents: "やってる"
+            }
+          }
+        }
+
+        date = frame : classification.area {
+          input {
+            value {
+              fill[0].color: t.color.secondary,
+              contents: "未設定"
+            }
+
+            glyph {
+              contents: calendar
+            }
+          }
+
+          label {
+            contents: "期日"
+          }
+        }
+      }
+
+      url = frame : title {
+        input {
+          value {
+            fill[0].color: t.color.accentText,
+            contents: "https://example.com/recorder"
+          }
+        }
+
+        label {
+          contents: "URL"
+        }
+      }
+    }
+
+    chat = frame {
+      left: 608px,
+      top: 80px,
+      width: 428px,
+      height: 652px,
+      fill: rgb(97.2549%, 97.6471%, 99.2157%),
+      border: {color: t.color.line, sides: .left},
+      children: [head, info, me, response, compose, send, shortcut],
+
+      head = frame {
+        left: 24px,
+        top: 24px,
+        layout: {stack: {align-items: .center, item-gap: 10px}},
+        children: [glyph, label],
+
+        glyph = asset {
+          width: 23px,
+          height: 23px,
+          fill: t.color.accent,
+          contents: bot
+        }
+
+        label = text : ui.strong {
+          contents: "Claude と相談",
+          font-size: t.size.query
+        }
+      }
+
+      info = text : ui.small {
+        left: 24px,
+        top: 66px,
+        width: 378px,
+        contents: "相談だけでは項目は変わりません。提案を編集画面に反映し、保存してください。質問への回答は端末で行います。",
+        line-height: 1.6
+      }
+
+      me = frame {
+        top: 158px,
+        right: 24px,
+        width: 314px,
+        layout: {stack: {}},
+        fill: rgb(91.3726%, 91.7647%, 99.6078%),
+        corner-radius: [14px, 14px, 4px, 14px],
+        padding: [12px, 16px],
+        children: message,
+
+        message = text : ui.body {
+          width: 100%,
+          contents: "古い録音を探すときのことも、本文にもう少し具体的に書きたい。"
+        }
+      }
+
+      response = frame {
+        left: 24px,
+        top: 246px,
+        width: 350px,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        fill: .white,
+        border: t.color.line,
+        corner-radius: [14px, 14px, 14px, 4px],
+        padding: 16px,
+        children: [author, message, apply],
+
+        author = text : ui.strong {
+          contents: "Claude",
+          font-size: 14
+        }
+
+        message = text : ui.body {
+          width: 100%,
+          contents: "本文の最後を、次のように変えるのはどうでしょうか。\n\n古い録音は月の見出しを開くと、その月の録音を日付順に確認できるようにする。"
+        }
+
+        apply = frame : ui.quiet {
+          label {
+            contents: "編集画面に反映",
+            font-size: 14
+          }
+        }
+      }
+
+      compose = frame {
+        left: 24px,
+        top: 490px,
+        width: 380px,
+        height: 82px,
+        layout: {stack: {}},
+        fill: .white,
+        border: t.color.control,
+        corner-radius: 10px,
+        padding: 14px,
+        children: hint,
+
+        hint = text : ui.body {
+          contents: "この項目について相談する",
+          fill[0].color: t.color.secondary
+        }
+      }
+
+      send = frame : ui.primary {
+        left: 320px,
+        top: 584px,
+        width: 84px,
+        fill[0].color: t.color.ink,
+
+        label {
+          contents: "送信"
+        }
+      }
+
+      shortcut = text : ui.small {
+        left: 24px,
+        top: 597px,
+        contents: "⌘ Enter で送信"
+      }
+    }
+
+    footer = frame {
+      left: 0px,
+      top: 732px,
+      width: 100%,
+      height: 84px,
+      layout: {
+        stack: {justify-content: .end, align-items: .center, item-gap: 12px}
+      },
+      border: {color: t.color.line, sides: .top},
+      padding: [0px, 32px],
+      children: [cancel, save],
+
+      cancel = frame : ui.secondary {}
+
+      save = frame : ui.primary {
+        width: 110px
+      }
+    }
+  }
+}

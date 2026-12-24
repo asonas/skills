@@ -1,0 +1,301 @@
+import "design/tokens/board.elyx" as t
+import "design/components/board.elyx" as ui
+import "design/icons/asks.svg" as ask
+import "design/icons/search.svg" as search
+import "design/icons/doing.svg" as doing
+
+states = frame {
+  left: 0px,
+  top: 0px,
+  width: 1200px,
+  layout: {stack: {direction: .column, item-gap: 30px}},
+  fill: t.color.page,
+  padding: 40px,
+  children: [title, columns],
+
+  title = text : ui.strong {
+    contents: "やること   /   表示と操作",
+    font-size: t.size.title
+  }
+
+  columns = frame {
+    width: 100%,
+    layout: {stack: {item-gap: 44px}},
+    children: [leftCol, rightCol],
+
+    leftCol = frame {
+      width: 596px,
+      layout: {stack: {direction: .column, item-gap: 24px}},
+      children: [zero, keyboard, open, error],
+
+      zero = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, panel],
+
+        title = text : ui.strong {
+          contents: "01    判断待ちがないとき"
+        }
+
+        panel = frame {
+          width: 100%,
+          height: 84px,
+          layout: {stack: {align-items: .center, item-gap: 12px}},
+          fill: .white,
+          border: t.color.line,
+          corner-radius: 14px,
+          padding: 20px,
+          children: [glyph, label],
+
+          glyph = asset {
+            width: 24px,
+            height: 24px,
+            fill: t.color.secondary,
+            contents: ask
+          }
+
+          label = text : ui.body {
+            contents: "判断待ちはありません",
+            fill[0].color: t.color.secondary
+          }
+        }
+      }
+
+      keyboard = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, row, hint],
+
+        title = text : ui.strong {
+          contents: "02    キーボードで選択中"
+        }
+
+        row = frame : ui.question {
+          corner-radius: 10px,
+          border[0].color: t.color.focus,
+          border[0].position: .outside,
+          border[0].sides: .nil,
+          border[0].width: 3px
+        }
+
+        hint = text : ui.small {
+          contents: "Tab で移動　 /　 Enter または Space で詳細を開閉　 /　 Esc で閉じる"
+        }
+      }
+
+      open = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, detail],
+
+        title = text : ui.strong {
+          contents: "03    質問を開いたとき"
+        }
+
+        detail = frame : ui.expanded {}
+      }
+
+      error = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, panel],
+
+        title = text : ui.strong {
+          contents: "04    読み込みに失敗したとき"
+        }
+
+        panel = frame {
+          width: 100%,
+          layout: {
+            stack: {justify-content: .space-between, align-items: .center}
+          },
+          fill: t.color.lateBg,
+          corner-radius: 12px,
+          padding: 20px,
+          children: [message, button],
+
+          message = frame {
+            layout: {stack: {direction: .column, item-gap: 4px}},
+            children: [title, hint],
+
+            title = text : ui.strong {
+              contents: "ボードを読み込めませんでした",
+              fill[0].color: t.color.late
+            }
+
+            hint = text : ui.small {
+              contents: "接続を確認して、もう一度お試しください。"
+            }
+          }
+
+          button = frame : ui.secondary {
+            label {
+              contents: "再読み込み"
+            }
+          }
+        }
+      }
+    }
+
+    rightCol = frame {
+      width: 480px,
+      layout: {stack: {direction: .column, item-gap: 24px}},
+      children: [empty, none, dates, drag],
+
+      empty = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, panel],
+
+        title = text : ui.strong {
+          contents: "05    欄が空のとき"
+        }
+
+        panel = frame {
+          width: 100%,
+          layout: {
+            stack: {justify-content: .space-between, align-items: .center}
+          },
+          fill: .white,
+          border: t.color.line,
+          corner-radius: 14px,
+          padding: [14px, 20px],
+          children: [head, add],
+
+          head = frame : ui.heading {
+            count {
+              label {
+                contents: "0"
+              }
+            }
+          }
+
+          add = frame : ui.quiet {
+            label {
+              contents: "＋  追加"
+            }
+          }
+        }
+      }
+
+      none = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, panel],
+
+        title = text : ui.strong {
+          contents: "06    検索に一致しないとき"
+        }
+
+        panel = frame {
+          width: 100%,
+          layout: {
+            stack: {direction: .column, align-items: .center, item-gap: 12px}
+          },
+          fill: .white,
+          border: t.color.line,
+          corner-radius: 14px,
+          padding: 20px,
+          children: [glyph, msg, clear],
+
+          glyph = asset {
+            width: 24px,
+            height: 24px,
+            fill: t.color.secondary,
+            contents: search
+          }
+
+          msg = text : ui.body {
+            contents: "「会場予約」に一致する項目はありません"
+          }
+
+          clear = frame : ui.quiet {
+            label {
+              contents: "検索をクリア"
+            }
+          }
+        }
+      }
+
+      dates = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 10px}},
+        children: [title, a, b],
+
+        title = text : ui.strong {
+          contents: "07    期限超過・今日"
+        }
+
+        a = frame : ui.task {
+          width: 100%
+        }
+
+        b = frame : ui.scheduled {
+          width: 100%
+        }
+      }
+
+      drag = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, panel, hint],
+
+        title = text : ui.strong {
+          contents: "08    やる → やってる に移動中"
+        }
+
+        panel = frame {
+          width: 100%,
+          height: 212px,
+          fill: t.color.tint,
+          border: {color: t.color.accent, width: 2px, dash: [6px, 5px]},
+          corner-radius: 14px,
+          children: [head, position, ghost],
+
+          head = frame : ui.heading {
+            left: 20px,
+            top: 10px,
+
+            glyph {
+              contents: doing
+            }
+
+            label {
+              contents: "やってる"
+            }
+
+            count {
+              label {
+                contents: "7"
+              }
+            }
+          }
+
+          position = frame {
+            left: 20px,
+            top: 62px,
+            width: 440px,
+            height: 4px,
+            fill: t.color.accent,
+            corner-radius: 2px
+          }
+
+          ghost = frame : ui.task {
+            left: 32px,
+            top: 91px,
+            width: 420px,
+            transform: [0.999, 0.035, 0, -0.035, 0.999, 0],
+            shadow[0].drop-shadow.blur-radius: 16px,
+            shadow[0].drop-shadow.color: rgb(9.4118%, 12.549%, 28.2353%, 14.1176%),
+            shadow[0].drop-shadow.offset: [0px, 6px]
+          }
+        }
+
+        hint = text : ui.small {
+          width: 100%,
+          contents: "判断待ちは移動先に含めません。キーボードやタッチでは「…」から状態を変更できます。"
+        }
+      }
+    }
+  }
+}

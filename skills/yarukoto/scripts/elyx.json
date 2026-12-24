@@ -1,0 +1,17 @@
+{
+  "name": "やること",
+  "files": {
+    "tokenDirectoryPatterns": [
+      "design/tokens"
+    ]
+  },
+  "assets": {
+    "include": [
+      "design/assets",
+      "design/icons"
+    ]
+  },
+  "git": {
+    "flow": "relaxed"
+  }
+}

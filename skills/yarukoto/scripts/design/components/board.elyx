@@ -1,0 +1,545 @@
+import "design/tokens/board.elyx" as t
+import "design/icons/arrow.svg" as arrow
+import "design/icons/asks.svg" as ask
+import "design/icons/todo.svg" as todo
+import "design/icons/more.svg" as dots
+import "design/icons/bot.svg" as bot
+import "design/icons/personal.svg" as person
+import "design/icons/down.svg" as down
+
+export body = text {
+  left: 0px,
+  top: 0px,
+  fill: t.color.ink,
+  contents: "本文",
+  font-size: t.size.body,
+  font-family: "Hiragino Sans",
+  font-style: "W4",
+  line-height: 1.5
+}
+
+export small = text : body {
+  left: 140px,
+  top: 0px,
+  contents: "補足情報",
+  font-size: t.size.caption,
+  fill[0].color: t.color.secondary
+}
+
+export strong = text : body {
+  left: 300px,
+  top: 0px,
+  contents: "見出し",
+  font-style: "W6"
+}
+
+export primary = frame {
+  left: 0px,
+  top: 90px,
+  height: t.space.touch,
+  layout: {
+    stack: {
+      justify-content: .center,
+      align-items: .center,
+      item-gap: t.space.sm
+    }
+  },
+  fill: t.color.accent,
+  corner-radius: t.radius.control,
+  padding: [0px, t.space.lg],
+  children: label,
+
+  label = text : strong {
+    contents: "保存",
+    fill[0].color: t.color.surface
+  }
+}
+
+export secondary = frame : primary {
+  left: 210px,
+  top: 90px,
+  border[0].color: t.color.control,
+  fill[0].color: t.color.surface,
+
+  label {
+    fill[0].color: t.color.ink,
+    contents: "キャンセル"
+  }
+}
+
+export quiet = frame : primary {
+  left: 440px,
+  top: 90px,
+  fill[0].color: t.color.tint,
+
+  label {
+    fill[0].color: t.color.accentText,
+    contents: "質問を開く"
+  }
+}
+
+export area = frame {
+  left: 0px,
+  top: 200px,
+  height: 26px,
+  layout: {stack: {align-items: .center, item-gap: 5px}},
+  fill: t.color.neutral,
+  corner-radius: t.radius.small,
+  padding: [0px, t.space.sm],
+  children: label,
+
+  label = text : small {
+    contents: "個人",
+    font-style: "W5"
+  }
+}
+
+export overdue = frame : area {
+  left: 140px,
+  top: 200px,
+  fill[0].color: t.color.lateBg,
+
+  label {
+    fill[0].color: t.color.late,
+    contents: "3 日過ぎ",
+    font-style: "W6"
+  }
+}
+
+export today = frame : area {
+  left: 300px,
+  top: 200px,
+  fill[0].color: t.color.todayBg,
+
+  label {
+    fill[0].color: t.color.today,
+    contents: "今日",
+    font-style: "W6"
+  }
+}
+
+export due = frame : area {
+  left: 440px,
+  top: 200px,
+  fill[0].color: t.color.page,
+
+  label {
+    contents: "12/28"
+  }
+}
+
+export heading = frame {
+  left: 0px,
+  top: 300px,
+  height: t.space.touch,
+  layout: {stack: {align-items: .center, item-gap: t.space.sm}},
+  children: [glyph, label, count],
+
+  glyph = asset {
+    width: 21px,
+    height: 21px,
+    fill: t.color.secondary,
+    contents: todo
+  }
+
+  label = text : strong {
+    contents: "やる",
+    font-size: t.size.query
+  }
+
+  count = frame : area {
+    corner-radius: t.radius.pill,
+
+    label {
+      contents: "5",
+      font-style: "W6"
+    }
+  }
+}
+
+export inbox = frame {
+  left: 0px,
+  top: 400px,
+  width: 596px,
+  height: 66px,
+  layout: {stack: {align-items: .center, item-gap: t.space.md}},
+  fill: t.color.accent,
+  corner-radius: [16px, 16px, 0px, 0px],
+  padding: [0px, t.space.xl],
+  children: [glyph, label, count, note],
+
+  glyph = asset {
+    width: 24px,
+    height: 24px,
+    fill: t.color.surface,
+    contents: ask
+  }
+
+  label = text : strong {
+    contents: "あなたの判断待ち",
+    font-size: t.size.heading,
+    fill[0].color: t.color.surface
+  }
+
+  count = frame : area {
+    corner-radius: t.radius.pill,
+    fill[0].color: t.color.surface,
+
+    label {
+      fill[0].color: t.color.accentText,
+      contents: "7",
+      font-style: "W6"
+    }
+  }
+
+  note = text : small {
+    top: 23px,
+    right: 24px,
+    ignore-stack: .true,
+    contents: "質問を開いて、端末で回答",
+    fill[0].color: t.color.surface
+  }
+}
+
+export question = frame {
+  left: 0px,
+  top: 530px,
+  width: 596px,
+  layout: {stack: {direction: .column, item-gap: 5px}},
+  fill: t.color.surface,
+  border: {color: t.color.line, sides: .bottom},
+  padding: [t.space.lg, t.space.xl],
+  children: [metaLine, query, task, chev],
+
+  metaLine = frame {
+    layout: {stack: {align-items: .center, item-gap: t.space.md}},
+    children: [number, repo],
+
+    number = text : small {
+      contents: "質問 3",
+      font-style: "W6",
+      fill[0].color: t.color.accentText
+    }
+
+    repo = text : small {
+      contents: "個人   ·   example/recorder"
+    }
+  }
+
+  query = text : strong {
+    width: 92%,
+    contents: "古い録音を月ごとに畳んでよいか決めてほしい。",
+    font-size: t.size.query
+  }
+
+  task = text : small {
+    width: 92%,
+    contents: "録音の一覧を日付ごとにまとめる"
+  }
+
+  chev = asset {
+    top: 44px,
+    right: 20px,
+    width: 20px,
+    height: 20px,
+    ignore-stack: .true,
+    fill: t.color.accent,
+    contents: arrow
+  }
+}
+
+export task = frame {
+  left: 0px,
+  top: 710px,
+  width: 424px,
+  layout: {stack: {direction: .column, item-gap: 6px}},
+  fill: t.color.surface,
+  border: t.color.line,
+  corner-radius: t.radius.card,
+  padding: [t.space.md, t.space.lg],
+  children: [name, metaLine, menu],
+
+  name = text : body {
+    width: 90%,
+    contents: "歯医者を予約する",
+    font-style: "W5"
+  }
+
+  metaLine = frame {
+    layout: {stack: {align-items: .center, item-gap: t.space.sm}},
+    children: [date, category],
+
+    date = frame : overdue {}
+
+    category = text : small {
+      contents: "個人"
+    }
+  }
+
+  menu = frame {
+    top: 2px,
+    right: 4px,
+    width: t.space.touch,
+    height: t.space.touch,
+    ignore-stack: .true,
+    layout: {stack: {justify-content: .center, align-items: .center}},
+    children: glyph,
+
+    glyph = asset {
+      width: 18px,
+      height: 18px,
+      fill: t.color.secondary,
+      contents: dots
+    }
+  }
+}
+
+export active = frame {
+  left: 0px,
+  top: 870px,
+  width: 424px,
+  layout: {stack: {direction: .column, item-gap: 6px}},
+  fill: t.color.surface,
+  border: t.color.line,
+  corner-radius: t.radius.card,
+  padding: [t.space.md, t.space.lg],
+  children: [name, metaLine, menu],
+
+  name = text : body {
+    width: 90%,
+    contents: "設定画面で /Users/example/Library/Application Support 以下の長いパスが切れる問題を直す",
+    font-style: "W5"
+  }
+
+  metaLine = frame {
+    layout: {stack: {align-items: .center, item-gap: t.space.sm}},
+    children: [glyph, owner, repo],
+
+    glyph = asset {
+      width: 17px,
+      height: 17px,
+      fill: t.color.secondary,
+      contents: bot
+    }
+
+    owner = text : small {
+      contents: "エージェント",
+      font-style: "W5"
+    }
+
+    repo = text : small {
+      contents: "·   example/recorder"
+    }
+  }
+
+  menu = frame : task.menu {
+    top: 2px,
+    right: 4px,
+    ignore-stack: .true
+  }
+}
+
+export mine = frame : active {
+  left: 0px,
+  top: 1040px,
+
+  metaLine {
+    glyph {
+      contents: person
+    }
+
+    owner {
+      contents: "自分",
+      font-style: "W6"
+    }
+
+    repo {
+      contents: "·   仕事"
+    }
+  }
+
+  name {
+    contents: "新しいメンバーの受け入れ準備をする"
+  }
+}
+
+export pending = frame : task {
+  left: 0px,
+  top: 1200px,
+
+  metaLine {
+    date {
+      fill[0].color: t.color.page,
+
+      label {
+        fill[0].color: t.color.secondary,
+        contents: "12/28"
+      }
+    }
+
+    category {
+      contents: "仕事   ·   example/billing"
+    }
+  }
+
+  name {
+    contents: "帳票の文言を法務に確認してもらう"
+  }
+}
+
+export proposal = frame : task {
+  left: 0px,
+  top: 1350px,
+
+  metaLine {
+    date {
+      display: .none
+    }
+
+    category {
+      contents: "個人   ·   example/config"
+    }
+  }
+
+  name {
+    contents: "使っていないシェルの設定を消す"
+  }
+}
+
+export scheduled = frame : task {
+  left: 0px,
+  top: 1490px,
+
+  metaLine {
+    date {
+      fill[0].color: t.color.todayBg,
+
+      label {
+        fill[0].color: t.color.today,
+        contents: "今日"
+      }
+    }
+
+    category {
+      contents: "仕事"
+    }
+  }
+
+  name {
+    contents: "四半期の振り返りの資料を読んで、自分のチームに関わる論点を 3 つに絞る"
+  }
+}
+
+export expanded = frame {
+  left: 800px,
+  top: 530px,
+  width: 596px,
+  layout: {stack: {direction: .column, item-gap: 14px}},
+  fill: t.color.surface,
+  border: {color: t.color.focus, width: 2px},
+  corner-radius: t.radius.card,
+  padding: [20px, 24px],
+  children: [metaLine, query, taskTitle, answers, reason, hint, actions, chev],
+
+  metaLine = frame {
+    layout: {stack: {align-items: .center, item-gap: 12px}},
+    children: [number, repo],
+
+    number = text : small {
+      contents: "質問 3",
+      font-style: "W6",
+      fill[0].color: t.color.accentText
+    }
+
+    repo = text : small {
+      contents: "個人   ·   example/recorder"
+    }
+  }
+
+  query = text : strong {
+    width: 94%,
+    contents: "古い録音を月ごとに畳んでよいか決めてほしい。",
+    font-size: t.size.query
+  }
+
+  taskTitle = text : small {
+    width: 100%,
+    contents: "録音の一覧を日付ごとにまとめる"
+  }
+
+  answers = frame {
+    width: 100%,
+    layout: {stack: {direction: .column, item-gap: 10px}},
+    fill: t.color.page,
+    corner-radius: t.radius.control,
+    padding: t.space.lg,
+    children: [a, b, c],
+
+    a = text : body {
+      width: 100%,
+      contents: "A　3 か月より前を畳む",
+      subrange[0].fill[0].color: t.color.accentText,
+      subrange[0].font-style: "W6",
+      subrange[0].range: [0, 1]
+    }
+
+    b = text : body {
+      width: 100%,
+      contents: "B　全部開いておく",
+      subrange[0].fill[0].color: t.color.accentText,
+      subrange[0].font-style: "W6",
+      subrange[0].range: [0, 1]
+    }
+
+    c = text : body {
+      width: 100%,
+      contents: "C　件数が 50 を超えた時だけ畳む",
+      subrange[0].fill[0].color: t.color.accentText,
+      subrange[0].font-style: "W6",
+      subrange[0].range: [0, 1]
+    }
+  }
+
+  reason = text : body {
+    width: 100%,
+    contents: "推奨は A。最近の録音を探す時に、縦に長くならないため。",
+    subrange[0].fill[0].color: t.color.accentText,
+    subrange[0].font-style: "W6",
+    subrange[0].range: [0, 5]
+  }
+
+  hint = text : small {
+    width: 100%,
+    contents: "端末で質問 3 に回答してください。"
+  }
+
+  actions = frame {
+    width: 100%,
+    layout: {stack: {align-items: .center, item-gap: 10px}},
+    children: [copyNumber, edit],
+
+    copyNumber = frame : primary {
+      label {
+        contents: "質問番号をコピー",
+        font-size: 14
+      }
+    }
+
+    edit = frame : secondary {
+      label {
+        contents: "項目を編集",
+        font-size: 14
+      }
+    }
+  }
+
+  chev = asset {
+    top: 20px,
+    right: 18px,
+    width: 20px,
+    height: 20px,
+    ignore-stack: .true,
+    fill: t.color.accent,
+    contents: down
+  }
+}

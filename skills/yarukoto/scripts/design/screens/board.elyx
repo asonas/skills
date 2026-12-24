@@ -1,0 +1,903 @@
+import "design/tokens/board.elyx" as t
+import "design/components/board.elyx" as ui
+import "design/icons/more.svg" as dots
+import "design/icons/logo.svg" as logo
+import "design/icons/search.svg" as search
+import "design/icons/doing.svg" as doing
+import "design/icons/proposed.svg" as idea
+import "design/icons/waiting.svg" as clock
+import "design/icons/add.svg" as plus
+
+export medium = frame {
+  left: 0px,
+  top: 0px,
+  width: 1100px,
+  height: 982px,
+  fill: t.color.page,
+  overflow: .scroll,
+  children: [headerBg, bar, leftLane, rightLane],
+
+  bar = frame {
+    left: 0px,
+    top: 0px,
+    width: 1100px,
+    height: 80px,
+    layout: {stack: {justify-content: .space-between, align-items: .center}},
+    padding: [0px, 24px],
+    children: [medium.brand, filters, medium.finished, medium.find, medium.add],
+
+    filters = frame {
+      layout: {stack: {align-items: .center, item-gap: 6px}},
+      children: [medium.all, work, medium.mine, medium.other],
+
+      work = frame {
+        width: 54px,
+        height: 44px,
+        layout: {stack: {justify-content: .center, align-items: .center}},
+        children: label,
+
+        label = text : ui.body {
+          contents: "仕事",
+          font-size: 14
+        }
+      }
+    }
+  }
+
+  leftLane = frame {
+    left: 24px,
+    top: 104px,
+    width: 596px,
+    layout: {stack: {direction: .column, item-gap: 24px}},
+    children: [inbox, archive],
+
+    inbox = frame {
+      width: 100%,
+      layout: {stack: {direction: .column}},
+      fill: .white,
+      border: rgb(80.3922%, 81.9608%, 93.3333%),
+      corner-radius: t.radius.panel,
+      overflow: .clip,
+      children: [heading, a, b, c, d, e, f, g],
+
+      heading = frame : ui.inbox {}
+
+      a = frame : ui.question {
+        task {
+          contents: "録音の一覧を日付ごとにまとめる    ·    選択肢 3 件"
+        }
+      }
+
+      b = frame : ui.question {
+        metaLine {
+          number {
+            contents: "質問 5"
+          }
+
+          repo {
+            contents: "仕事   ·   example/billing"
+          }
+        }
+
+        query {
+          contents: "branch add-ownerName を push してよいか"
+        }
+
+        task {
+          contents: "請求書の PDF に担当者名を出す"
+        }
+      }
+
+      c = frame : ui.question {
+        metaLine {
+          number {
+            contents: "質問 1"
+          }
+
+          repo {
+            contents: "個人   ·   example/config"
+          }
+        }
+
+        query {
+          contents: "バックアップの保存先はどちらにしますか？"
+        }
+
+        task {
+          contents: "設定ファイルを自動で保存する    ·    選択肢 2 件"
+        }
+      }
+
+      d = frame : ui.question {
+        metaLine {
+          number {
+            contents: "質問 2"
+          }
+
+          repo {
+            contents: "仕事   ·   example/docs"
+          }
+        }
+
+        query {
+          contents: "公開前のページも検索対象に含めますか？"
+        }
+
+        task {
+          contents: "社内ドキュメントの検索を改善する"
+        }
+      }
+
+      e = frame : ui.question {
+        metaLine {
+          number {
+            contents: "質問 4"
+          }
+
+          repo {
+            contents: "個人   ·   example/recorder"
+          }
+        }
+
+        query {
+          contents: "録音の形式は m4a のままでよいですか？"
+        }
+
+        task {
+          contents: "音声ファイルの書き出しに対応する"
+        }
+      }
+
+      f = frame : ui.question {
+        metaLine {
+          number {
+            contents: "質問 6"
+          }
+
+          repo {
+            contents: "仕事   ·   example/billing"
+          }
+        }
+
+        query {
+          contents: "端数は切り捨てと四捨五入のどちらにしますか？"
+        }
+
+        task {
+          contents: "消費税の計算方法を統一する    ·    選択肢 2 件"
+        }
+      }
+
+      g = frame : ui.question {
+        metaLine {
+          number {
+            contents: "質問 7"
+          }
+
+          repo {
+            contents: "個人   ·   example/notes"
+          }
+        }
+
+        query {
+          contents: "重複するメモは新しい方だけ残してよいですか？"
+        }
+
+        task {
+          contents: "メモのインポート処理を見直す"
+        }
+      }
+    }
+
+    archive = frame {
+      layout: {stack: {item-gap: 12px}},
+      children: [habit, read, sleep],
+
+      habit = frame : ui.secondary {
+        border[0].color: t.color.line,
+
+        label {
+          contents: "習慣   1   ›"
+        }
+      }
+
+      read = frame : ui.secondary {
+        border[0].color: t.color.line,
+
+        label {
+          contents: "あとで読む   1   ›"
+        }
+      }
+
+      sleep = frame : ui.secondary {
+        border[0].color: t.color.line,
+
+        label {
+          contents: "寝かせ中   1   ›"
+        }
+      }
+    }
+  }
+
+  rightLane = frame {
+    left: 644px,
+    top: 98px,
+    width: 432px,
+    layout: {stack: {direction: .column, item-gap: 20px}},
+    padding-bottom: 32px,
+    children: [plan, progress, proposals, waiting],
+
+    plan = frame {
+      width: 100%,
+      layout: {stack: {direction: .column, item-gap: 8px}},
+      children: [heading, a, b, c, d, e],
+
+      heading = frame : ui.heading {}
+
+      a = frame : ui.task {
+        width: 100%
+      }
+
+      b = frame : ui.scheduled {
+        width: 100%
+      }
+
+      c = frame : ui.pending {
+        width: 100%,
+
+        name {
+          contents: "交通費を精算する"
+        }
+
+        metaLine {
+          date {
+            label {
+              contents: "12/25"
+            }
+          }
+
+          category {
+            contents: "仕事"
+          }
+        }
+      }
+
+      d = frame : ui.pending {
+        width: 100%,
+
+        name {
+          contents: "年末の予定を家族に送る"
+        }
+
+        metaLine {
+          date {
+            label {
+              contents: "12/27"
+            }
+          }
+
+          category {
+            contents: "個人"
+          }
+        }
+      }
+
+      e = frame : ui.pending {
+        width: 100%,
+
+        name {
+          contents: "図書館の本を返す"
+        }
+
+        metaLine {
+          category {
+            contents: "個人"
+          }
+        }
+      }
+    }
+
+    progress = frame {
+      width: 100%,
+      layout: {stack: {direction: .column, item-gap: 8px}},
+      children: [heading, a, b, c, d, e, f, g],
+
+      heading = frame : ui.heading {
+        glyph {
+          contents: doing
+        }
+
+        label {
+          contents: "やってる"
+        }
+
+        count {
+          label {
+            contents: "7"
+          }
+        }
+      }
+
+      a = frame : ui.active {
+        width: 100%
+      }
+
+      b = frame : ui.mine {
+        width: 100%
+      }
+
+      c = frame : ui.active {
+        width: 100%,
+
+        name {
+          contents: "請求書のテストを追加する"
+        }
+
+        metaLine {
+          repo {
+            contents: "·   example/billing"
+          }
+        }
+      }
+
+      d = frame : ui.active {
+        width: 100%,
+
+        name {
+          contents: "メモを端末間で同期する"
+        }
+
+        metaLine {
+          repo {
+            contents: "·   example/notes"
+          }
+        }
+      }
+
+      e = frame : ui.active {
+        width: 100%,
+
+        name {
+          contents: "ヘルプのリンク切れを直す"
+        }
+
+        metaLine {
+          repo {
+            contents: "·   example/docs"
+          }
+        }
+      }
+
+      f = frame : ui.mine {
+        width: 100%,
+
+        name {
+          contents: "会議の議事録をまとめる"
+        }
+      }
+
+      g = frame : ui.active {
+        width: 100%,
+
+        name {
+          contents: "録音のバックアップを検証する"
+        }
+      }
+    }
+
+    proposals = frame {
+      width: 100%,
+      layout: {stack: {direction: .column, item-gap: 8px}},
+      children: [heading, a, b],
+
+      heading = frame : ui.heading {
+        glyph {
+          contents: idea
+        }
+
+        label {
+          contents: "提案"
+        }
+
+        count {
+          label {
+            contents: "2"
+          }
+        }
+      }
+
+      a = frame : ui.proposal {
+        width: 100%
+      }
+
+      b = frame : ui.proposal {
+        width: 100%,
+
+        name {
+          contents: "よくある質問を一覧にする"
+        }
+
+        metaLine {
+          category {
+            contents: "仕事   ·   example/docs"
+          }
+        }
+      }
+    }
+
+    waiting = frame {
+      width: 100%,
+      layout: {stack: {direction: .column, item-gap: 8px}},
+      children: [heading, a],
+
+      heading = frame : ui.heading {
+        glyph {
+          contents: clock
+        }
+
+        label {
+          contents: "待ち"
+        }
+
+        count {
+          label {
+            contents: "1"
+          }
+        }
+      }
+
+      a = frame : ui.pending {
+        width: 100%
+      }
+    }
+  }
+
+  brand = frame {
+    layout: {stack: {align-items: .center, item-gap: 8px}},
+    children: [mark, title, date],
+
+    mark = frame {
+      width: 34px,
+      height: 34px,
+      fill: t.color.accent,
+      corner-radius: t.radius.control,
+      children: symbol,
+
+      symbol = asset {
+        left: 3px,
+        top: 3px,
+        width: 28px,
+        height: 28px,
+        fill: .white,
+        contents: logo
+      }
+    }
+
+    title = text : ui.strong {
+      contents: "やること",
+      font-size: t.size.heading
+    }
+
+    date = text : ui.small {
+      contents: "12/24（木）"
+    }
+  }
+
+  finished = frame {
+    height: 44px,
+    layout: {stack: {align-items: .center, item-gap: 8px}},
+    children: [toggle, label],
+
+    toggle = frame {
+      width: 34px,
+      height: 20px,
+      fill: rgb(44.7059%, 49.8039%, 58.0392%),
+      corner-radius: 10px,
+      children: knob,
+
+      knob = shape {
+        left: 2px,
+        top: 2px,
+        width: 16px,
+        height: 16px,
+        fill: .white,
+        type: .ellipse
+      }
+    }
+
+    label = text : ui.small {
+      contents: "完了・取り消しも表示"
+    }
+  }
+
+  find = frame {
+    width: 184px,
+    height: 44px,
+    layout: {stack: {align-items: .center, item-gap: 9px}},
+    border: t.color.control,
+    corner-radius: t.radius.control,
+    padding: [0px, 12px],
+    children: [glyph, hint],
+
+    glyph = asset {
+      width: 18px,
+      height: 18px,
+      fill: t.color.secondary,
+      contents: search
+    }
+
+    hint = text : ui.body {
+      contents: "検索",
+      fill[0].color: t.color.secondary
+    }
+  }
+
+  add = frame {
+    width: 92px,
+    height: 44px,
+    layout: {
+      stack: {justify-content: .center, align-items: .center, item-gap: 6px}
+    },
+    fill: t.color.ink,
+    corner-radius: t.radius.control,
+    children: [glyph, label],
+
+    glyph = asset {
+      width: 20px,
+      height: 20px,
+      fill: .white,
+      contents: plus
+    }
+
+    label = text : ui.strong {
+      contents: "追加",
+      fill[0].color: .white
+    }
+  }
+
+  all = frame : ui.quiet {
+    padding-left: 12px,
+    padding-right: 12px,
+
+    label {
+      contents: "すべて",
+      font-size: 14
+    }
+  }
+
+  mine = frame : ui.quiet {
+    width: 54px,
+    padding-left: 0px,
+    padding-right: 0px,
+    fill[0].color: .white,
+
+    label {
+      contents: "個人",
+      font-size: 14,
+      font-style: "W4",
+      fill[0].color: t.color.ink
+    }
+  }
+
+  other = frame : ui.quiet {
+    width: 64px,
+    padding-left: 0px,
+    padding-right: 0px,
+    fill[0].color: .white,
+
+    label {
+      contents: "未分類",
+      font-size: 14,
+      font-style: "W4",
+      fill[0].color: t.color.ink
+    }
+  }
+
+  headerBg = shape {
+    left: 0px,
+    top: 0px,
+    width: 100%,
+    height: 80px,
+    fill: .white,
+    type: .rect
+  }
+}
+
+wide = frame : medium {
+  left: 1440px,
+  top: 0px,
+  width: 1512px,
+
+  rightLane {
+    left: 760px,
+
+    waiting {
+      left: 370px,
+      top: 682px,
+      width: 350px,
+      ignore-stack: .true
+    }
+
+    proposals {
+      left: 0px,
+      top: 550px,
+      width: 350px,
+      ignore-stack: .true
+    }
+
+    width: 720px,
+
+    progress {
+      width: 350px
+    }
+
+    plan {
+      width: 350px
+    }
+
+    layout.stack.direction: .row,
+    layout.stack.wrap: .true,
+    layout.stack.line-gap: 16px
+  }
+
+  leftLane {
+    left: 32px,
+    width: 700px,
+
+    inbox {
+      g {
+        width: 100%
+      }
+
+      f {
+        width: 100%
+      }
+
+      e {
+        width: 100%
+      }
+
+      d {
+        width: 100%
+      }
+
+      c {
+        width: 100%
+      }
+
+      b {
+        width: 100%
+      }
+
+      a {
+        width: 100%
+      }
+
+      heading {
+        width: 100%
+      }
+    }
+  }
+
+  bar {
+    width: 1512px,
+
+    find {
+      width: 282px
+    }
+  }
+}
+
+mobile = frame : medium {
+  left: 3280px,
+  top: 0px,
+  width: 390px,
+  height: 844px,
+
+  rightLane {
+    left: 12px,
+    top: 1472px,
+    width: 366px
+  }
+
+  leftLane {
+    left: 12px,
+    top: 132px,
+    width: 366px,
+
+    archive {
+      width: 366px,
+      layout.stack.wrap: .true
+    }
+
+    inbox {
+      overrides: [insert(opened, after = medium.leftLane.inbox.heading)],
+
+      g {
+        width: 100%,
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px,
+
+        query {
+          font-size: 16
+        }
+      }
+
+      f {
+        width: 100%,
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px,
+
+        query {
+          font-size: 16
+        }
+      }
+
+      e {
+        width: 100%,
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px,
+
+        query {
+          font-size: 16
+        }
+      }
+
+      d {
+        width: 100%,
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px,
+
+        query {
+          font-size: 16
+        }
+      }
+
+      c {
+        width: 100%,
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px,
+
+        query {
+          font-size: 16
+        }
+      }
+
+      b {
+        width: 100%,
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px,
+
+        query {
+          font-size: 16
+        }
+      }
+
+      heading {
+        width: 100%,
+        height: 56px,
+        padding-left: 16px,
+        padding-right: 16px,
+
+        note {
+          display: .none
+        }
+
+        label {
+          font-size: 17
+        }
+      }
+
+      a {
+        display: .none
+      }
+    }
+  }
+
+  bar {
+    overrides: [insert(more, after = medium.add)],
+    width: 390px,
+    height: 116px,
+    padding-left: 16px,
+    padding-right: 16px,
+
+    find {
+      border[0].color: t.color.surface,
+      left: 228px,
+      top: 10px,
+      width: 44px,
+
+      hint {
+        display: .none
+      }
+
+      ignore-stack: .true,
+      layout.stack.justify-content: .center,
+      padding-left: 0px,
+      padding-right: 0px
+    }
+
+    add {
+      left: 330px,
+      top: 10px,
+      width: 44px,
+
+      label {
+        display: .none
+      }
+
+      ignore-stack: .true
+    }
+
+    filters {
+      left: 16px,
+      top: 64px,
+      width: 358px,
+      ignore-stack: .true,
+      layout.stack.justify-content: .space-between
+    }
+
+    brand {
+      left: 16px,
+      top: 15px,
+      ignore-stack: .true,
+
+      title {
+        font-size: 18
+      }
+    }
+
+    finished {
+      display: .none
+    }
+  }
+
+  headerBg {
+    height: 116px
+  }
+
+  more = frame {
+    left: 278px,
+    top: 10px,
+    width: 44px,
+    height: 44px,
+    ignore-stack: .true,
+    layout: {stack: {justify-content: .center, align-items: .center}},
+    children: glyph,
+
+    glyph = asset {
+      width: 20px,
+      height: 20px,
+      fill: t.color.ink,
+      contents: dots
+    }
+  }
+
+  opened = frame : ui.expanded {
+    width: 100%,
+    corner-radius: 0px,
+    padding-top: 16px,
+    padding-left: 16px,
+    padding-bottom: 16px,
+    padding-right: 16px,
+    border[0].color: t.color.line,
+    border[0].sides: .bottom,
+    border[0].width: 1,
+
+    query {
+      font-size: 16
+    }
+  }
+}
