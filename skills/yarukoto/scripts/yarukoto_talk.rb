@@ -510,7 +510,7 @@ module Yarukoto
         state, info = process(parent)
         raise Error, "parent's pane is gone; start oyakata and claim it" if %w[gone exited].include?(state)
         raise Error, 'parent pane unreachable' unless state == 'open'
-        cwd = info.dig('child', 'cwd')
+        cwd = [info['foreground'], info['child'], *info['ancestors']].filter_map { |p| p && p['cwd'] }.find { |path| !path.to_s.empty? }
         raise Error, 'parent cwd not found' if cwd.to_s.empty?
         uuid = SecureRandom.uuid
         t = { 'id' => uuid, 'queue' => true, 'first' => id,

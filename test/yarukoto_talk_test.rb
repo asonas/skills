@@ -30,7 +30,10 @@ class YarukotoTalkTest < Minitest::Test
              'REX_BLOCK' => 'block:parent', 'YARUKOTO_TALK' => nil, 'YARUKOTO_TALK_START_WAIT' => '0',
              'TALK_TEST_ROOT' => @root, 'TALK_TEST_CLI' => @cli }
     File.write("#{@root}/store/yarukoto-config.md", "---\noyakata_hosts:\n  personal: synthetic\n  work: other\n---\n")
-    File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil, 'foreground' => { 'pid' => 123 }, 'child' => { 'cwd' => @root }))
+    File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil,
+      'child' => { 'pid' => 1, 'user_id' => 0, 'user' => 'root', 'name' => 'login', 'path' => '/usr/bin/login' },
+      'foreground' => { 'pid' => 3, 'name' => 'claude', 'cwd' => @root },
+      'ancestors' => [{ 'pid' => 2, 'name' => 'zsh', 'cwd' => @root }, { 'pid' => 1, 'name' => 'login' }]))
     executable('muse-task', <<~'RUBY')
       case ARGV.first
       when 'parent' then puts 'block:parent'
@@ -552,6 +555,48 @@ class YarukotoTalkTest < Minitest::Test
     refute_includes argv.join, 'SECRET BODY'
     refute_includes argv.join, @id
     assert_equal 5, JSON.parse(argv[argv.index('--settings') + 1])['hooks'].size
+  end
+
+  def test_foreground_cwd_wins_over_child_and_ancestors
+    File.write("#{@root}/no-start", '')
+    File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil,
+      'foreground' => { 'cwd' => "#{@root}/foreground" }, 'child' => { 'cwd' => "#{@root}/child" },
+      'ancestors' => [{ 'cwd' => "#{@root}/ancestor" }]))
+    open_item
+    argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }.find { |r| r.first == 'split' }
+    assert_equal "#{@root}/foreground", argv[argv.index('-c') + 1]
+  end
+
+  def test_child_cwd_is_used_when_foreground_has_no_cwd
+    File.write("#{@root}/no-start", '')
+    File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil,
+      'foreground' => { 'cwd' => '' }, 'child' => { 'cwd' => "#{@root}/child" },
+      'ancestors' => [{ 'cwd' => "#{@root}/ancestor" }]))
+    open_item
+    argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }.find { |r| r.first == 'split' }
+    assert_equal "#{@root}/child", argv[argv.index('-c') + 1]
+  end
+
+  def test_first_ancestor_with_cwd_is_used_when_foreground_and_child_have_none
+    File.write("#{@root}/no-start", '')
+    File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil,
+      'foreground' => nil, 'child' => nil,
+      'ancestors' => [{}, { 'cwd' => '' }, { 'cwd' => "#{@root}/first" }, { 'cwd' => "#{@root}/second" }]))
+    open_item
+    argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }.find { |r| r.first == 'split' }
+    assert_equal "#{@root}/first", argv[argv.index('-c') + 1]
+  end
+
+  def test_missing_parent_cwd_opens_nothing
+    [{ 'foreground' => {}, 'child' => { 'cwd' => '' }, 'ancestors' => [{}, { 'cwd' => '' }] },
+     { 'foreground' => nil, 'child' => nil },
+     { 'ancestors' => nil }].each do |info|
+      File.write("#{@root}/blocks/block:parent", JSON.generate(info.merge('last_exit' => nil)))
+      assert_includes refused('talk', @id), 'parent cwd not found'
+      argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }
+      refute argv.any? { |r| r.first == 'split' }
+      assert_empty talks
+    end
   end
 
   def test_no_questions_opens_nothing
