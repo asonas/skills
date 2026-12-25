@@ -24,15 +24,15 @@ Skills are invoked with the plugin prefix: `$asonas:today` or `$asonas:wrapup` i
 
 Edit skill sources here and publish reviewed changes to `main`; installed plugins pick them up on the next marketplace update. Do not edit installed copies in the plugin caches. Bundled scripts are referenced from the skill directory (`<skill-dir>`), never from a fixed install path, because the cache location differs between agents.
 
-## Work dispatch: yarukoto, oyakata and herdr-lead
+## Work dispatch: yarukoto, oyakata and task-lead
 
 Three skills work together to turn to-do items into reviewed commits.
 
 ```
 asonas / Muse / any Rex pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
                                          \--one-line notice--> oyakata (parent session, /loop)
-oyakata --muse-task start--> herdr-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder
-herdr-lead --muse-task notify--> oyakata --> results written back to the item
+oyakata --muse-task start--> task-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder
+task-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
 - `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals. The parent session places each one on a value x required-judgment matrix and either accepts it or asks asonas.
@@ -43,7 +43,7 @@ herdr-lead --muse-task notify--> oyakata --> results written back to the item
 - Items reach every machine through Obsidian Sync, so any machine may add them, and item IDs carry the machine name.
 - Items belong to an area, `work` or `personal`, and each area has one `oyakata` on the machine that holds its repositories, registered with `yarukoto parent --claim --area`. Two parents of one area would pick up the same task before Sync shows the other's claim.
 - Callers do not pick the area. It comes from the repository owner listed in the vault's `yarukoto/yarukoto-config.md`; otherwise the item is `unsorted` and the personal parent, which runs on an always-on machine, sorts it.
-- `herdr-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
+- `task-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
 - `yarukoto intake`, run hourly by `yarukoto watch`, proposes new requests for asonas from Jira, Slack and esa. A read-only Claude finds them, and the script drops links it did not really read and merges what an open item already covers. Because other people wrote the text, oyakata never accepts these without asking asonas.
 - `yarukoto flags` compares items with the leads that are really running, so a stalled or orphaned task does not depend on the parent's memory. `yarukoto asks` numbers the questions waiting for asonas and keeps each number until it is answered. The board shows the same questions in their own lane and only reads the numbers.
 - asonas may talk to a lead directly in its terminal. The lead runs `muse-task take`, and the parent can neither message nor close it until `muse-task release`. Leads record what they are doing with `muse-task report`.
@@ -69,7 +69,7 @@ Skills may contain personal workflow conventions, but must not contain conversat
 ```sh
 mise exec -- ruby test/apple_interface_guidelines_scripts_test.rb
 bash test/apple_interface_guidelines_skill_test.sh
-bash test/herdr_lead_muse_task_test.sh
+bash test/task_lead_muse_task_test.sh
 mise exec -- ruby test/vault_state_test.rb
 mise exec -- ruby test/meet_notes_sync_test.rb
 mise exec -- ruby test/yarukoto_test.rb

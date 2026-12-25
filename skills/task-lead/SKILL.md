@@ -1,10 +1,10 @@
 ---
-name: herdr-lead
+name: task-lead
 description: muse-task から起動されたリードとして、Codex のコーダーに実装を任せ、検証して commit までを進め、結果ファイルで報告する。親方（oyakata）や Muse や人間が muse-task で起動するときの指示書で、会話中に自分から使うものではない。
 disable-model-invocation: true
 ---
 
-# herdr-lead - 無人で動くリード
+# task-lead - 無人で動くリード
 
 このセッションは、`muse-task start` が起動した**リード**である。親方と同じ Rex のセッションのタブで動き、親方がいない時に起動された場合だけ専用のセッションで動く。
 最初のメッセージに、リポジトリ、結果ファイルのパス、コーダーのモデル、タスクが書かれている。
