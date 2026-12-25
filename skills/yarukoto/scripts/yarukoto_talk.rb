@@ -543,6 +543,19 @@ module Yarukoto
       end
     end
 
+    def parent_cwd(info)
+      cwd = [info['foreground'], info['child'], *info['ancestors']].filter_map { |p| p && p['cwd'] }.find { |path| !path.to_s.empty? }
+      raise Error, 'parent cwd not found' if cwd.to_s.empty?
+      cwd
+    end
+
+    def new_session(parent, id)
+      { 'id' => SecureRandom.uuid, 'queue' => true, 'first' => id,
+        'parent' => { 'block' => parent }, 'block' => nil, 'opened_at' => now,
+        'started_at' => nil, 'current' => nil, 'pause' => nil, 'utterances' => [], 'deferred' => [],
+        'pending' => nil, 'notice' => nil, 'conclusions' => [], 'show_deferred' => false }
+    end
+
     def open_talk(id, argv)
       raise Error, 'cannot open from a talk pane' if ENV['YARUKOTO_TALK']
       raise Error, 'only the parent may open from an agent' if Yarukoto.agent_env? && !Yarukoto.in_parent_terminal?
@@ -584,13 +597,9 @@ module Yarukoto
         state, info = process(parent)
         raise Error, "parent's pane is gone; start oyakata and claim it" if %w[gone exited].include?(state)
         raise Error, 'parent pane unreachable' unless state == 'open'
-        cwd = [info['foreground'], info['child'], *info['ancestors']].filter_map { |p| p && p['cwd'] }.find { |path| !path.to_s.empty? }
-        raise Error, 'parent cwd not found' if cwd.to_s.empty?
-        uuid = SecureRandom.uuid
-        t = { 'id' => uuid, 'queue' => true, 'first' => id,
-          'parent' => { 'block' => parent }, 'block' => nil, 'opened_at' => now,
-          'started_at' => nil, 'current' => nil, 'pause' => nil, 'utterances' => [], 'deferred' => [],
-          'pending' => nil, 'notice' => nil, 'conclusions' => [], 'show_deferred' => false }
+        cwd = parent_cwd(info)
+        t = new_session(parent, id)
+        uuid = t['id']
         block = parent
         label = '相談'
         hooks = hook_settings
@@ -639,14 +648,18 @@ module Yarukoto
       end
     end
 
-    def launch(args, hooks, talk)
+    def claude_options(hooks, talk)
       allowed = %w[next answer permit later undo].map { |c| "Bash(#{wrapper} talk #{c}:*)" }
       allowed << "Bash(#{wrapper} show:*)"
-      args += ['--strict-mcp-config', '--append-system-prompt', role,
+      args = ['--strict-mcp-config', '--append-system-prompt', role,
         '--settings', JSON.generate('hooks' => hooks)]
       args += ['--model', ENV['YARUKOTO_TALK_MODEL']] if ENV['YARUKOTO_TALK_MODEL']
-      Open3.capture3(*args, '--tools', 'Bash,Read,Grep,Glob,WebFetch,WebSearch',
-        '--allowedTools', allowed.join(','), '--', '[yarukoto] 最初の質問を出してください')
+      args + ['--tools', 'Bash,Read,Grep,Glob,WebFetch,WebSearch',
+        '--allowedTools', allowed.join(','), '--', '[yarukoto] 最初の質問を出してください']
+    end
+
+    def launch(args, hooks, talk)
+      Open3.capture3(*args, *claude_options(hooks, talk))
     end
 
     def denied?(command)
