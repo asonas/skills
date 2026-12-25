@@ -138,6 +138,18 @@ module MeetNotes
     done.compact.uniq
   end
 
+  # Yields the IDs not done yet until all are done or the attempts run out,
+  # pausing between attempts. The block returns the IDs it finished.
+  def retry_remaining(ids, attempts:, pause:)
+    done = []
+    attempts.times do |i|
+      pause.call if i.positive?
+      done |= yield(ids - done)
+      break if (ids - done).empty?
+    end
+    done
+  end
+
   def each_part(stream_lines, &block)
     stream_lines.each do |line|
       event = JSON.parse(line) rescue next

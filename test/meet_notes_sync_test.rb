@@ -130,4 +130,24 @@ class MeetNotesSyncTest < Minitest::Test
     ]
     assert_equal ['T1'], MeetNotes.unlabeled(lines)
   end
+
+  def test_retry_passes_only_remaining_ids_and_stops_when_all_are_done
+    results = [[], ['T1'], ['T2']]
+    asked = []
+    pauses = 0
+    done = MeetNotes.retry_remaining(%w[T1 T2], attempts: 5, pause: -> { pauses += 1 }) do |rest|
+      asked << rest
+      results.shift
+    end
+    assert_equal %w[T1 T2], done
+    assert_equal [%w[T1 T2], %w[T1 T2], %w[T2]], asked
+    assert_equal 2, pauses
+  end
+
+  def test_retry_gives_up_after_the_last_attempt
+    count = 0
+    done = MeetNotes.retry_remaining(%w[T1], attempts: 3, pause: -> {}) { count += 1; [] }
+    assert_equal [], done
+    assert_equal 3, count
+  end
 end

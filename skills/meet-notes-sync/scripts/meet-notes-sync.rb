@@ -35,6 +35,10 @@ GMAIL = %w[mcp__claude_ai_Gmail__search_threads mcp__claude_ai_Gmail__get_thread
 DRIVE_DOWNLOAD = 'mcp__claude_ai_Google_Drive__download_file_content'
 # Removing INBOX from a thread is how Gmail archives it.
 ARCHIVE = 'mcp__claude_ai_Gmail__unlabel_thread'
+# The Gmail connector can still be connecting when a pass starts, and that
+# pass then ends without the tool. A new pass a little later finds it.
+ARCHIVE_ATTEMPTS = 3
+ARCHIVE_RETRY_WAIT = 30
 
 def log(msg)
   warn "#{Time.now.iso8601} #{msg}"
@@ -134,8 +138,14 @@ end
 
 def archive_prompt(thread_ids)
   <<~PROMPT
-    Gmail のスレッドをアーカイブする。次の threadId それぞれについて、Gmail の unlabel_thread を
-    labelIds=["INBOX"] で 1 回だけ呼ぶ。ほかの道具は呼ばず、ほかのスレッドには触れない。
+    Gmail のスレッドをアーカイブする。
+
+    1. 最初に必ず ToolSearch を query="select:#{ARCHIVE}" で呼び、unlabel_thread を読み込む。
+       起動直後は Gmail コネクタが接続中で、道具の一覧に unlabel_thread が無いことがある。
+       一覧に無くても、ToolSearch を呼ぶ前に「道具が無い」と判断しない。
+    2. 次の threadId それぞれについて、unlabel_thread を labelIds=["INBOX"] で 1 回だけ呼ぶ。
+
+    この 2 つ以外の道具は呼ばず、ほかのスレッドには触れない。
     #{thread_ids.map { |id| "- #{id}" }.join("\n")}
     最後に「済」とだけ出力する。
   PROMPT
@@ -150,8 +160,9 @@ def archive(vault, fetch_lines)
   ids = MeetNotes.archivable(MeetNotes.mail_threads(fetch_lines), saved)
   return if ids.empty?
 
-  lines = claude(archive_prompt(ids), [ARCHIVE], 'archive')
-  done = MeetNotes.unlabeled(lines)
+  done = MeetNotes.retry_remaining(ids, attempts: ARCHIVE_ATTEMPTS, pause: -> { sleep ARCHIVE_RETRY_WAIT }) do |rest|
+    MeetNotes.unlabeled(claude(archive_prompt(rest), [ARCHIVE], 'archive'))
+  end
   log "archived #{done.size}/#{ids.size}: #{done.join(' ')}"
   stray = done - ids
   log "warning: unlabel_thread touched threads outside the list: #{stray.join(' ')}" unless stray.empty?
