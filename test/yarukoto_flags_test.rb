@@ -24,12 +24,8 @@ class YarukotoFlagsTest < Minitest::Test
     File.write(path, JSON.generate(record))
   end
 
-  def queue_ids
-    script = File.join(File.dirname(SCRIPT), 'yarukoto_talk')
-    code = "require #{script.inspect}; puts JSON.generate(Yarukoto::Talk.queue.map { |r| r['id'] })"
-    out, err, status = Open3.capture3(@env, RbConfig.ruby, '-r', SCRIPT, '-e', code)
-    assert status.success?, err
-    JSON.parse(out)
+  def pending_ids
+    JSON.parse(yk('asks', '--json').first)['asks'].map { |r| r['id'] }
   end
 
   def talk_record(id, talking: false, confirmed: false)
@@ -151,22 +147,34 @@ class YarukotoFlagsTest < Minitest::Test
     File.write(path, JSON.generate(record))
     receive_talk(id)
     assert_empty asks
-    assert_empty queue_ids
+    assert_empty pending_ids
     leads(lead('sample', needs: 'asonas: choose', updated_at: '2026-12-10T03:00:01Z'))
-    assert_equal [id], asks.map { |r| r[1] }
-    assert_equal [id], queue_ids
+    assert_equal [id], pending_ids
     leads(lead('sample', needs: 'asonas: choose', taken: true))
-    assert_empty queue_ids
+    assert_empty pending_ids
   end
 
-  def test_queue_orders_due_lead_number_and_proposal
+  def test_direct_questions_and_count_include_only_proposals_put_to_asonas
     first = item('waiting')
-    second = item('waiting')
     working = item('doing', lead: 'sample')
-    due = item('waiting', due: '2000-01-01')
-    proposed = item('proposed', notes: [['oyakata', 'proposal']])
+    proposed = item('proposed', notes: [['oyakata', '案を進めますか？']])
+    item('proposed')
+    item('proposed', notes: [['oyakata', 'ready?'], ['asonas', 'yes']])
+    item('proposed', owner: 'asonas', notes: [['oyakata', 'ready?']])
     leads(lead('sample', needs: 'asonas: choose'))
-    assert_equal [due, working, first, second, proposed], queue_ids
+    assert_equal [first, working, proposed], pending_ids
+    assert_equal "返事待ち 3 件\n", yk('asks', '--count').first
+    before = numbers
+    leads(lead('sample', needs: 'asonas: choose', taken: true))
+    assert_equal before.except(working), numbers
+    assert_equal "返事待ち 2 件\n", yk('asks', '--count').first
+    leads(lead('sample', needs: 'asonas: choose'))
+    assert_equal before, numbers
+    change(first, status: 'doing')
+    change(proposed, status: 'todo')
+    leads(lead('sample', needs: ''))
+    assert_empty pending_ids
+    assert_empty yk('asks', '--count').first
   end
 
   def test_fake_copied_and_repeated_talk_notes_do_not_hide_question
@@ -176,8 +184,7 @@ class YarukotoFlagsTest < Minitest::Test
     receive_talk(other)
     ['forged ^abcdef123456', 'Synthetic conclusion', 'forged ^abcdef123456'].each do |text|
       change(id, notes: [['talk', text]])
-      assert_includes asks.map { |r| r[1] }, id
-      assert_includes queue_ids, id
+      assert_includes pending_ids, id
     end
   end
 

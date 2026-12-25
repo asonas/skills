@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'json'
+require 'open3'
 require 'stringio'
 require_relative '../skills/yarukoto/scripts/yarukoto_quick_picker'
 
@@ -24,7 +26,7 @@ class YarukotoQuickPickerTest < Minitest::Test
     @rows = (1..8).map do |n|
       { 'id' => n.to_s, 'number' => n, 'title' => "項目#{n}", 'question' => "どうする#{n}？" }
     end
-    @rows.last.merge!('number' => nil, 'question' => '更新しますか？')
+    @rows.last['question'] = '更新しますか？'
   end
 
   def picker(keys, size = [15, 60], color: false)
@@ -37,11 +39,11 @@ class YarukotoQuickPickerTest < Minitest::Test
   def test_empty_screen_distinguishes_count_status_and_shortcuts
     picker('q', [24, 100], color: true).run { [] }
     screen = @output.string
-    assert_includes screen, "\e[1;95m話すこと\e[0m"
+    assert_includes screen, "\e[1;95m返事待ち\e[0m"
     assert_includes screen, "\e[30;103m 全 0 件 \e[0m"
     assert_includes screen, "\e[92m今は返事待ちの質問がありません。\e[0m"
     assert_includes screen, "\e[30;104m r \e[0m 更新"
-    assert_includes screen, "\e[1;96m/exit\e[0m"
+    refute_includes screen, '/exit'
     refute_includes screen, "\e[2m"
     assert_restored
   end
@@ -84,7 +86,7 @@ class YarukotoQuickPickerTest < Minitest::Test
     ui = picker("/q\u007f更新\r\r")
     assert_same @rows.last, ui.run { @rows }
     assert_includes @output.string, '1 / 8 件'
-    assert_includes @output.string, '提案'
+    assert_includes @output.string, '#8'
     assert_includes @output.string, '質問  更新しますか？'
     assert_nil picker("/該当なし\r\rq").run { @rows }
     assert_nil picker("\e[200~j\r\e[201~q").run { @rows }
@@ -95,10 +97,71 @@ class YarukotoQuickPickerTest < Minitest::Test
     picked = picker("j\e[O\e[I\r").run { (calls += 1) == 1 ? @rows : @rows.reverse }
     assert_same @rows[1], picked
     assert_equal 2, calls
-    assert_includes @output.string, '親方に届きます'
+    assert_includes @output.string, '回答は親方の端末で'
     assert_includes @output.string, "\e[?1004l"
     picked = picker("/項目\e[I6\r\r").run { @rows }
     assert_same @rows[5], picked
+  end
+
+  def test_selection_rechecks_the_whole_question_before_focus
+    [[], [@rows.first.merge('id' => 'other')], [@rows.first.merge('number' => 9)],
+     [@rows.first.merge('question' => '変更後')], [@rows.first.merge('lead' => 'other')]].each do |changed|
+      snapshots = [@rows, changed]
+      picker("\rq").run(on_select: ->(*) { flunk 'stale selection' }) { snapshots.shift }
+      assert_includes @output.string, '質問が変わりました'
+      assert_restored
+    end
+  end
+
+  def test_focusing_the_parent_clears_the_search_and_keeps_the_number_visible
+    picked = []
+    picker("/更新\r\rq").run(on_select: ->(row) { picked << row; "##{row['number']} で回答" }) { @rows }
+    assert_equal [@rows.last], picked
+    screen = @output.string.split("\e[H").last
+    assert_includes screen, '全 8 件'
+    assert_includes screen, '> #8'
+    assert_includes screen, '#8 で回答'
+    assert_restored
+  end
+
+  def test_quick_terminal_only_focuses_the_registered_parent
+    script = <<~'RUBY'
+      require 'stringio'
+      require 'json'
+      require 'open3'
+      require 'yarukoto_quick'
+      module Yarukoto
+        class Error < StandardError; end
+        def self.agent_env? = false
+        def self.my_areas = ['work']
+        def self.pending_asks = [{ 'id' => 'i', 'number' => 3, 'title' => '選択', 'question' => '質問' }]
+        def self.parent_terminal = ENV['TEST_PARENT']
+      end
+      def Open3.capture3(*args)
+        warn JSON.generate(args)
+        ['', '', Struct.new(:success?).new(!ENV['FAIL'])]
+      end
+      $stdin = StringIO.new("\rq")
+      $stdout = StringIO.new
+      def $stdin.tty? = true
+      def $stdin.raw = yield
+      def $stdin.wait_readable(*) = true
+      def $stdout.tty? = true
+      def $stdout.winsize = [16, 100]
+      Yarukoto::Quick.run([])
+      STDOUT.write($stdout.string)
+    RUBY
+    commands = [['rex', 'block', 'focus', 'block:parent', '-s', 'block:parent']]
+    [['block:parent', nil, commands, '#3　親方の端末で'], ['block:parent', '1', commands, '移動できません'],
+     ['block:quick', nil, [], 'q で一覧を閉じて'], [nil, nil, [], '登録されていません']].each do |parent, fail, expected, message|
+      env = { 'PATH' => '', 'YARUKOTO_TALK' => nil, 'REX_BLOCK' => 'block:quick',
+              'TEST_PARENT' => parent, 'FAIL' => fail }
+      out, err, status = Open3.capture3(env, RbConfig.ruby, '-I', File.expand_path('../skills/yarukoto/scripts', __dir__), '-e', script)
+      assert status.success?, err
+      assert_equal expected, err.lines.map { |line| JSON.parse(line) }
+      assert_includes out, message
+      refute_includes out, 'Claude'
+    end
   end
 
   def test_screen_sanitizes_data_and_wraps_fullwidth_text

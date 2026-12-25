@@ -506,7 +506,7 @@ module Yarukoto
   def append_note(body, text, from)
     body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless body.include?(NOTES_HEADING)
     stamp = Time.now.strftime('%Y-%m-%d %H:%M')
-    lines = (from == 'talk' ? Talk.note_text(text) : text.strip).lines.map(&:chomp)
+    lines = text.strip.lines.map(&:chomp)
     entry = "- #{stamp} #{from}: #{lines.first}\n" + lines.drop(1).map { |l| "  #{l}\n" }.join
     "#{body.chomp}\n#{entry}"
   end
@@ -1314,7 +1314,7 @@ module Yarukoto
     end
   end
 
-  # Numbering, asks and talk records continue to use the first line as their key.
+  # Keep the first line as the question for numbering and historical records.
   def open_question_full(data, body, question)
     return unless question
     return question[0] unless data['status'] == 'waiting'
@@ -1367,11 +1367,20 @@ module Yarukoto
     numbers
   end
 
-  def ask_rows(items, known, assign_numbers: true)
+  def ask_rows(items, known)
     require_relative 'yarukoto_talk'
     overview = Talk.overview
+    held = []
     open = items.filter_map do |id, data, body|
+      if (!known && data['status'] == 'doing') || (%w[doing waiting proposed].include?(data['status']) && known&.dig(data['lead'], 'taken'))
+        held << id
+        next
+      end
       question, lead = open_question(data, body, known)
+      if data['status'] == 'proposed' && data['kind'] == 'task' && data['owner'] != 'asonas'
+        speaker, text = last_spoken(body, id)
+        question = text if speaker == 'oyakata' && !text.strip.empty?
+      end
       next unless question
       c = overview.dig(id, :conclusion)
       if c && !c['withdrawn_at']
@@ -1383,28 +1392,38 @@ module Yarukoto
       end
       [id, data, question, lead]
     end
-    held = known ? [] : items.filter_map { |id, data, _| id if data['status'] == 'doing' }
-    numbers = assign_numbers ? ask_numbers(open.map(&:first), held) : read_ask_numbers.last
+    numbers = ask_numbers(open.map(&:first), held)
     open.map { |id, data, question, lead| { 'number' => numbers[id], 'id' => id, 'title' => data['title'], 'question' => question, 'lead' => lead } }.sort_by { |r| r['number'] || Float::INFINITY }
   end
 
-  def asks(argv)
-    require_relative 'yarukoto_talk'
-    count = argv.delete('--count')
-    areas, json = report_options(argv, 'asks')
-    raise Error, '--count and --json cannot be combined' if count && json
-    if count
-      total = Talk.queue({ 'show_deferred' => true }, areas: areas).size
-      puts "返事待ち #{total} 件" if total.positive?
-      return
-    end
+  # One numbered list for the parent, the count and the optional Rex picker.
+  # Keep numbering across all assigned areas, even for a filtered request.
+  def ask_report(areas, require_leads: false)
+    return [[], 0] if areas.empty?
+
     known = leads
-    rows, proposals = areas.empty? ? [[], 0] : locked do
+    raise Error, 'リードの状態を確認できません。' if require_leads && !known
+    locked do
       items = scoped_items(my_areas)
       selected = items.select { |_, data, _| areas.include?(handling_area(data)) }
       ids = selected.map(&:first)
       numbered = ask_rows(items, known).select { |row| ids.include?(row['id']) }
       [numbered, selected.count { |_, data, _| data['status'] == 'proposed' }]
+    end
+  end
+
+  def pending_asks
+    ask_report(my_areas, require_leads: true).first
+  end
+
+  def asks(argv)
+    count = argv.delete('--count')
+    areas, json = report_options(argv, 'asks')
+    raise Error, '--count and --json cannot be combined' if count && json
+    rows, proposals = ask_report(areas, require_leads: count)
+    if count
+      puts "返事待ち #{rows.size} 件" unless rows.empty?
+      return
     end
     return puts(JSON.pretty_generate('asks' => rows, 'proposals' => proposals)) if json
 
@@ -1419,19 +1438,10 @@ module Yarukoto
                    [--owner asonas] [--body TEXT|-] <title>
       yarukoto ls [--kind K] [--area a1,a2] [--status s1,s2] [--all] [--json]
       yarukoto show <id>
-      yarukoto talk [id|number|#number]
-      yarukoto talk quick                 pick one question and discuss it in this Rex terminal
-      yarukoto talk next [number|id] [--deferred]
-      yarukoto talk answer <utterance>... [--item id]
-      yarukoto talk permit "OP OWNER/REPO TARGET"... [--with n,n]
-      yarukoto talk propose-merge <id> --dir PATH --source BRANCH --through FULL_SHA
-                    --impact TEXT --exclude TEXT --checks TEXT [--push]   parent only
-      yarukoto talk permit merge|merge-push     show the current proposal for approval
-      yarukoto talk later
-      yarukoto talk undo <id>
-      yarukoto talk result <id>
-      yarukoto talk use <id> --permit "OP OWNER/REPO TARGET [PLAN_ID]"
-      yarukoto talk hook <start|guard|notice|prompt|stop>  internal
+      yarukoto talk quick                browse pending questions in Rex, answer in the parent
+      yarukoto talk result <id>          read a historical reply (no permission)
+      yarukoto merge-preview <id> --dir PATH --source BRANCH --through FULL_SHA
+                                         show the exact scope for a direct decision in the parent
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto snooze <id> [--at WHEN] [--mail QUERY] [--calendar QUERY] [--slack URL_OR_QUERY] [--note TEXT]
@@ -1461,8 +1471,9 @@ module Yarukoto
     lead-stale, answered, waiting-stale, concluded and duplicate.
     concluded means an unreceived confirmed conclusion.
     asks: number, id, title, question, lead (only for a lead's question), then
-    "proposals: K" when items are proposed. A number stays with its item while the
-    question is open.
+    "proposals: K" for all proposed items. Only proposals with a question from
+    the parent appear in the numbered list. Taken leads stay with asonas.
+    A number stays with its item while the question is open.
 
     watch stores URLs as a YAML list, separately from url; set ID watch=u1,u2 replaces it, watch= removes it.
     snooze waits for at (YYYY-MM-DD or ISO 8601), mail, calendar or slack; conditions are OR.
@@ -1490,13 +1501,21 @@ module Yarukoto
 
   def main(argv)
     command, *rest = argv.map { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
-    if ENV['YARUKOTO_TALK'] && !(%w[show ls asks flags help --help -h].include?(command) || (command == 'talk' && %w[next answer permit later undo result hook].include?(rest.first)))
-      raise Error, 'this pane only discusses its item'
+    if ENV['YARUKOTO_TALK'] && !%w[show ls asks flags help --help -h].include?(command)
+      # An older consultation may still have Claude's tool guard installed.
+      if command == 'talk' && rest == %w[hook guard]
+        return puts JSON.generate(hookSpecificOutput: { hookEventName: 'PreToolUse',
+          permissionDecision: 'deny', permissionDecisionReason: '親方の端末で直接相談してください。' })
+      end
+      raise Error, 'この相談は終了しました。親方の端末で直接相談してください。'
     end
     case command
     when 'talk'
       require_relative 'yarukoto_talk'
       Talk.run(rest)
+    when 'merge-preview'
+      require_relative 'yarukoto_merge_git'
+      MergeGit.preview(rest)
     when 'add' then add(rest)
     when 'ls' then list(rest)
     when 'show' then show(rest)

@@ -12,6 +12,39 @@ module Yarukoto
       new(dir).snapshot(repo, source, through)
     end
 
+    # The preview is evidence for the parent's conversation. No answer,
+    # permission or change of task status is recorded by this command.
+    def self.preview(argv)
+      raise Error, 'only the parent may preview a merge' if ENV['YARUKOTO_TALK'] || !Yarukoto.in_parent_terminal?
+
+      options = {}
+      rest = OptionParser.new do |o|
+        o.on('--dir PATH') { |v| options[:dir] = v }
+        o.on('--source BRANCH') { |v| options[:source] = v }
+        o.on('--through FULL_SHA') { |v| options[:through] = v }
+      end.parse(argv)
+      raise Error, 'expected one item id, --dir, --source and --through' unless rest.size == 1 && options.size == 3
+
+      id = rest.first
+      data, = Yarukoto.locked { Yarukoto.load(id) }
+      Yarukoto.check_parent_handles(id, data)
+      if data['kind'] != 'task' || data['owner'] == 'asonas' || !%w[todo doing waiting].include?(data['status'])
+        raise Error, 'expected an accepted task handled by the parent'
+      end
+      unless data['lead'].to_s.empty?
+        known = Yarukoto.leads
+        raise Error, 'cannot verify the lead' unless known
+        raise Error, 'asonas is working with this lead directly' if known.dig(data['lead'], 'taken')
+      end
+      repo = data['repo'].to_s.downcase
+      git = snapshot(repo: repo, **options)
+      puts "#{repo}　#{options[:source]} → main（#{git['ff'] ? 'fast-forward' : '署名付きマージコミット'}）",
+           "現在の main　#{git['base']}", "取り込む末尾　#{options[:through]}",
+           "対象 #{git['commits'].size} 件　#{git['stat']}", *git['commits']
+      puts "末尾より後の変更は対象外です。ブランチ先端　#{git['tip']}" if git['tip'] != options[:through]
+      puts "統合後の tree　#{git['tree']}"
+    end
+
     def initialize(dir)
       raise Error, 'expected an absolute checkout path' unless dir.is_a?(String) && dir.start_with?('/') && File.directory?(dir)
 
