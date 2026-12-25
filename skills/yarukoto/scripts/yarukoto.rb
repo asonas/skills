@@ -503,6 +503,14 @@ module Yarukoto
     record_note(id, text, from)
   end
 
+  def append_note(body, text, from)
+    body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless body.include?(NOTES_HEADING)
+    stamp = Time.now.strftime('%Y-%m-%d %H:%M')
+    lines = (from == 'talk' ? Talk.note_text(text) : text.strip).lines.map(&:chomp)
+    entry = "- #{stamp} #{from}: #{lines.first}\n" + lines.drop(1).map { |l| "  #{l}\n" }.join
+    "#{body.chomp}\n#{entry}"
+  end
+
   def record_note(id, text, from, waking: false, out: $stdout, notify_errors: false)
     data = nil
     locked do
@@ -513,12 +521,8 @@ module Yarukoto
         data['status'] = 'todo'
       end
       check_parent_handles(id, data) if from == 'oyakata'
-      body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless body.include?(NOTES_HEADING)
-      stamp = Time.now.strftime('%Y-%m-%d %H:%M')
-      lines = (from == 'talk' ? Talk.note_text(text) : text.strip).lines.map(&:chomp)
-      entry = "- #{stamp} #{from}: #{lines.first}\n" + lines.drop(1).map { |l| "  #{l}\n" }.join
       data['updated'] = now
-      write(id, data, "#{body.chomp}\n#{entry}")
+      write(id, data, append_note(body, text, from))
     end
     out&.puts "#{id}: noted"
     nudge('note', id, data.merge('from' => from), raise_errors: notify_errors)
@@ -1420,10 +1424,13 @@ module Yarukoto
       yarukoto talk next [number|id] [--deferred]
       yarukoto talk answer <utterance>... [--item id]
       yarukoto talk permit "OP OWNER/REPO TARGET"... [--with n,n]
+      yarukoto talk propose-merge <id> --dir PATH --source BRANCH --through FULL_SHA
+                    --impact TEXT --exclude TEXT --checks TEXT [--push]   parent only
+      yarukoto talk permit merge|merge-push     show the current proposal for approval
       yarukoto talk later
       yarukoto talk undo <id>
       yarukoto talk result <id>
-      yarukoto talk use <id> --permit "OP OWNER/REPO BRANCH"
+      yarukoto talk use <id> --permit "OP OWNER/REPO TARGET [PLAN_ID]"
       yarukoto talk hook <start|guard|notice|prompt|stop>  internal
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
