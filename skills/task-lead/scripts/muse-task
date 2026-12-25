@@ -31,7 +31,8 @@ Usage:
   muse-task release <name>            Remove that mark
   muse-task parent [--claim [--force]]
                                       Print the parent's Rex pane, or make this pane the parent
-  muse-task tell <text>               Leave one line in the parent's inbox
+  muse-task tell [--once] <text>      Leave one line; --once skips an identical unread line
+  muse-task inbox-pending             Print pending and the file number, or empty, without consuming notices
   muse-task inbox [--wait]            Print and empty the inbox; --wait blocks until it has a line
 
 <repo> is a path, or a name or owner/name known to ghq.
@@ -350,10 +351,30 @@ cmd_parent() {
 }
 
 cmd_tell() {
+    local once=0 line inbox="$STATE_DIR/inbox"
+    if [ "$#" -eq 2 ] && [ "$1" = --once ]; then once=1; shift; fi
     [ $# -eq 1 ] || { usage >&2; exit 2; }
     mkdir -p "$STATE_DIR"
-    printf '%s\n' "$(printf '%s' "$1" | tr '\r\n' '  ')" >> "$STATE_DIR/inbox"
+    line="$(printf '%s' "$1" | tr '\r\n' '  ')"
+    # The patrol serializes its own writers. The parent may move the inbox
+    # between checks, in which case this line belongs in the next batch.
+    if [ "$once" = 1 ] && [ -s "$inbox" ] && LC_ALL=C grep -Fxq -e "$line" "$inbox" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s\n' "$line" >> "$inbox"
     [ -n "$(parent_block)" ] || echo "muse-task: no parent yet; it reads this when it starts" >&2
+}
+
+cmd_inbox_pending() {
+    [ $# -eq 0 ] || { usage >&2; exit 2; }
+    # inbox --wait renames the whole file on receipt. A subsequent batch
+    # should not inherit a warning about the previous reader.
+    local inode
+    if [ -s "$STATE_DIR/inbox" ] && inode="$(ls -di "$STATE_DIR/inbox" 2>/dev/null | awk '{print $1}')"; then
+        echo "pending $inode"
+    else
+        echo empty
+    fi
 }
 
 # Only the newest reader waits, so that one left over from an earlier parent
@@ -512,6 +533,7 @@ case "${1:-}" in
     release) shift; cmd_release "$@" ;;
     parent) shift; cmd_parent "$@" ;;
     tell) shift; cmd_tell "$@" ;;
+    inbox-pending) shift; cmd_inbox_pending "$@" ;;
     inbox) shift; cmd_inbox "$@" ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;

@@ -285,15 +285,15 @@ module Yarukoto
   end
 
   # Habits are never finished; they are done for the current day or week.
-  def effective_status(data)
+  def effective_status(data, date: today)
     return data['status'] unless data['kind'] == 'habit'
     return data['status'] if %w[proposed dropped].include?(data['status'])
 
     last = data['last_done'] && Date.parse(data['last_done']) rescue nil
     done = last && if data['cycle'] == 'weekly'
-                     last.cwyear == today.cwyear && last.cweek == today.cweek
+                     last.cwyear == date.cwyear && last.cweek == date.cweek
                    else
-                     last == today
+                     last == date
                    end
     done ? 'done' : 'todo'
   end
@@ -1274,10 +1274,9 @@ module Yarukoto
     rows.each { |row| puts tsv(row.values) }
   end
 
-  def flag_rows(items)
+  def flag_rows(items, known: leads)
     require_relative 'yarukoto_talk'
     overview = Talk.overview
-    known = leads
     time = current_time
     repeated = duplicates(items)
     items.flat_map do |id, data, body|
@@ -1454,6 +1453,7 @@ module Yarukoto
       yarukoto watch --unsubscribe <url>...  remove subscriptions, preserving notes
       yarukoto watch --subscriptions [--json]  list subscriptions
       yarukoto watch --plist             print launchd configuration; see SKILL.md for installation
+      yarukoto patrol [--dry-run|--plist]  notify the parent of new local work, or preview the check
       yarukoto intake [--area A] [--dry-run]  propose new requests from Jira, Slack and esa now
       yarukoto flags [--area A] [--json]  list stalled or inconsistent items; prints nothing when clean
       yarukoto asks [--area A] [--json|--count]   list the questions waiting for asonas's answer
@@ -1526,6 +1526,9 @@ module Yarukoto
     when 'parent' then parent(rest)
     when 'things-sync' then things_sync(rest)
     when 'watch' then watch(rest)
+    when 'patrol'
+      require_relative 'yarukoto_patrol'
+      Patrol.run(rest)
     when 'intake' then intake(rest)
     when 'flags' then flags(rest)
     when 'asks' then asks(rest)

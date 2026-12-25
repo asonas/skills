@@ -72,7 +72,23 @@ intake は asonas 宛ての新しい依頼を探して提案にし、購読は�
   ```
 - 失敗すると、親方に `[yarukoto] intake <サービス> failed` が 1 度届く。確かめるには `yarukoto intake --dry-run` を実行し、`watch.log` を読む。
 
-定期実行は、以下を確認して asonas が手で登録する。
+### 定期実行
+
+親方の端末で `/asonas:oyakata` を一度実行しておく。`yarukoto patrol` は毎時 0 分と 30 分、この Mac の担当に新着、未分類、回答、止まったリード、習慣の時刻、Things の同期予定などがあるかを調べる。
+通知は `muse-task tell --once` で親方の受信箱へまとめて 1 行。前回から増えた対応がなければ何も送らない。本人の返事待ちや `taken` のリードで繰り返し呼び出さない。
+Things は `--dry-run` で確認し、同期や判断は親方の担当。習慣の本文の「20時」「20時30分」「20:30」などを目安にし、詳しい条件は親方が読む。
+
+登録前に `yarukoto patrol --dry-run` で対象を確認できる。担当と理由ごとの件数だけを出し、通知も前回記録の更新もしない。登録する時は、このコマンドを使える版の `yarukoto` が `~/.local/bin` にあることを確認する。
+
+```sh
+yarukoto patrol --plist > ~/Library/LaunchAgents/as.asonas.oyakata-patrol.plist
+plutil -lint ~/Library/LaunchAgents/as.asonas.oyakata-patrol.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/as.asonas.oyakata-patrol.plist
+launchctl print gui/$(id -u)/as.asonas.oyakata-patrol
+```
+
+登録後は `/loop` を止めても、親方の Claude と受信待ちは残す。親方が不在なら通知が残る。同じ受信箱が 30 分以上未読なら macOS に 1 度知らせる。親方の端末で `/asonas:oyakata` を呼び直すと再開できる。エラーは `~/Library/Logs/oyakata-patrol.log`、前回の記録は `~/.local/state/yarukoto/patrol.json` に残る。一時停止は `launchctl bootout gui/$(id -u)/as.asonas.oyakata-patrol`。
+
+外部サービスの見回りは別の `watch` で定期実行する。登録、手動起動、停止には次のコマンドを使う。
 
 ```sh
 mkdir -p ~/Library/Logs/yarukoto-watch && yarukoto watch --plist > ~/Library/LaunchAgents/as.asonas.yarukoto-watch.plist && plutil -lint ~/Library/LaunchAgents/as.asonas.yarukoto-watch.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/as.asonas.yarukoto-watch.plist

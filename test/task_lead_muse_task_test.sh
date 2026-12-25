@@ -215,9 +215,25 @@ done
 
 "$script" tell $'two\nlines' 2> /dev/null
 [ "$("$script" inbox)" = "two lines" ] || fail "a notice must stay on one line"
+
+# Only unread, identical lines coalesce. Ordinary tell keeps every notice.
+[ "$("$script" inbox-pending)" = empty ] || fail "missing inbox not empty"
+if "$script" inbox-pending --wait > /dev/null 2>&1; then fail "inbox-pending took arguments"; fi
+"$script" tell '[yarukoto] patrol later' 2> /dev/null
+"$script" tell --once $'[yarukoto]\npatrol' 2> /dev/null
+"$script" tell 'hello' 2> /dev/null
+"$script" tell --once $'[yarukoto]\rpatrol' 2> /dev/null
+"$script" tell 'hello' 2> /dev/null
+"$script" inbox-pending | grep -Eq '^pending [0-9]+$' || fail "unread inbox not pending"
+[ "$("$script" inbox)" = $'[yarukoto] patrol later\n[yarukoto] patrol\nhello\nhello' ] || fail "tell --once changed the queue"
+"$script" tell --once '[yarukoto] patrol' 2> /dev/null
+[ "$("$script" inbox)" = '[yarukoto] patrol' ] || fail "read patrol suppressed the next one"
+
 "$script" inbox --wait > "$tmp/old-reader" & old=$!
 until [ "$(cat "$tmp/state/inbox.reader" 2>/dev/null)" ]; do sleep 0.1; done
 first="$(cat "$tmp/state/inbox.reader")"
+[ "$("$script" inbox-pending)" = empty ] || fail "a waiting reader counted as an unread message"
+[ "$(cat "$tmp/state/inbox.reader")" = "$first" ] || fail "inbox-pending replaced the reader"
 "$script" inbox --wait > "$tmp/new-reader" & new=$!
 until [ "$(cat "$tmp/state/inbox.reader")" != "$first" ]; do sleep 0.1; done
 wait "$old"
@@ -488,10 +504,11 @@ command rm "$MUSE_TASK_STATE/$first/launch.json"
 "$script" close "$first" > /dev/null || fail "missing launch record"
 printf 'synthetic inbox entry\n' > "$MUSE_TASK_STATE/inbox"
 command cp "$MUSE_TASK_STATE/inbox" "$tmp/inbox-before"
-for verb in inbox start say close tell; do
+for verb in inbox inbox-pending start say close tell; do
     if YARUKOTO_TALK=synthetic "$script" "$verb" > /dev/null 2>&1; then fail "talk allowed $verb"; fi
 done
 if YARUKOTO_TALK=synthetic "$script" inbox --wait > /dev/null 2>&1; then fail 'talk allowed inbox --wait'; fi
+if YARUKOTO_TALK=synthetic "$script" tell --once text > /dev/null 2>&1; then fail 'talk allowed tell --once'; fi
 if YARUKOTO_TALK=synthetic "$script" parent --claim > /dev/null 2>&1; then fail 'talk allowed parent --claim'; fi
 cmp "$MUSE_TASK_STATE/inbox" "$tmp/inbox-before" || fail 'talk changed inbox'
 YARUKOTO_TALK=synthetic "$script" parent > /dev/null || fail 'talk parent refused'
