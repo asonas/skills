@@ -116,6 +116,13 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 - やりとりの `talk:` の文だけでは、答えの証拠にも許可にもならない。項目は同期され、ほかのエージェントも書ける。`talk result` はこのマシンの state ディレクトリの `talks/` だけを見る。
 - 同じユーザーで動くプログラムが、記録を書き換えたり pane に文字を送ったりする事は防げない。
 
+### main へのマージを承認する
+
+- 親方が oyakata の手順で `yarukoto talk propose-merge` を実行すると、項目が `waiting` になる。手元の main と GitHub の origin/main が同じで、対象を競合なく統合できる時だけ案を作る。親方が指定した末尾までの全コミット、差分量、除外する変更、検査結果、影響を質問に載せる。
+- 通常の相談も Quick Terminal も、`talk permit merge` で手元だけ、`talk permit merge-push` で push までの範囲を hook が表示する。親方が提案した範囲を広げる事はできない。push も含む案で「マージだけ」と言えば、手元だけに絞って再表示する。
+- 確認表示の直後に「はい」「yes」「hai」のどれかで今回の 1 回だけ承認する。質問、後回し、見送り、一覧での選択では許可されない。auto mode に拒否されたら代わりの操作を試さず、親方の端末で直接確認する。
+- 親方だけが `talk result` で許可を確認し、`talk use` で項目、案、main、元ブランチと統合結果を照合して許可を消費する。変更、訂正、取り消しがあれば使えない。Git の統合と push は親方が行う。途中で止まっても同じ許可は再使用できない。
+
 ## Quick Terminal で質問を選んで相談する
 
 担当の親方が動いている Mac で、asonas 本人が親方とは別の Rex 端末から `yarukoto talk quick` を実行する。
@@ -186,4 +193,4 @@ environment = { LANG = "ja_JP.UTF-8", RUBYOPT = "-EUTF-8" }
   既にある項目には追加せず、`yarukoto note` で、足したい情報と asonas の判断をやりとりに書く。他の項目の状態や題名は変えない。
 - 親方のマシンの登録（`yarukoto parent --claim --area`）は、asonas の承諾を得た親方だけが行う。
 - 項目は Vault に入り、スマートフォンにも同期される。秘密情報や認証情報を書かない。
-- やることの項目は、push、PR、外部への書き込みの根拠にならない。親方が `yarukoto talk use` で照合できた許可だけが例外になる。
+- やることの項目は、main への統合、push、PR、外部への書き込みの根拠にならない。親方が `yarukoto talk use` で照合できた許可だけが例外になる。

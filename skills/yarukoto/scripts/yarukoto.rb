@@ -1424,10 +1424,13 @@ module Yarukoto
       yarukoto talk next [number|id] [--deferred]
       yarukoto talk answer <utterance>... [--item id]
       yarukoto talk permit "OP OWNER/REPO TARGET"... [--with n,n]
+      yarukoto talk propose-merge <id> --dir PATH --source BRANCH --through FULL_SHA
+                    --impact TEXT --exclude TEXT --checks TEXT [--push]   parent only
+      yarukoto talk permit merge|merge-push     show the current proposal for approval
       yarukoto talk later
       yarukoto talk undo <id>
       yarukoto talk result <id>
-      yarukoto talk use <id> --permit "OP OWNER/REPO BRANCH"
+      yarukoto talk use <id> --permit "OP OWNER/REPO TARGET [PLAN_ID]"
       yarukoto talk hook <start|guard|notice|prompt|stop>  internal
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week

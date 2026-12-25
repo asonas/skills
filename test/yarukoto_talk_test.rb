@@ -4,8 +4,11 @@ require 'minitest/autorun'
 require 'tmpdir'
 require_relative '../skills/yarukoto/scripts/yarukoto'
 require_relative '../skills/yarukoto/scripts/yarukoto_talk'
+require_relative 'yarukoto_merge_fixture'
 
 class YarukotoTalkTest < Minitest::Test
+  include YarukotoMergeFixture
+
   parallelize_me!
   def pane(*args, input: {})
     success('talk', *args, env: { 'YARUKOTO_TALK' => talks.first.fetch('id'), 'REX_BLOCK' => talks.first.fetch('block') }, input: input)
@@ -232,6 +235,189 @@ class YarukotoTalkTest < Minitest::Test
     assert_includes pane('hook', 'prompt', input: { 'prompt' => 'はい' }), '許可は付いていない'
     assert_empty talks.first['conclusions']
     assert_nil talks.first['pending']
+  end
+
+  def merge_args
+    ['talk', 'propose-merge', @id, '--dir', @dir, '--source', 'feature/test',
+     '--through', @through, '--impact', 'push で本番の Web が更新される', '--exclude', 'サーバーの変更',
+     '--checks', '12 件成功']
+  end
+
+  def prepare_merge(push: true, quick: false, **attributes)
+    make_checkout
+    make_item(1, repo: 'Owner/Repo', status: 'doing', **attributes)
+    success(*merge_args, *(push ? ['--push'] : []))
+    quick ? start_quick(@id) : open_item
+    output = pane('next')
+    assert_includes output, push ? 'permit merge-push' : 'permit merge'
+    assert_equal 'waiting', Yarukoto.parse(File.read("#{@root}/store/#{@id}.md")).first['status']
+  end
+
+  def approve_merge(op = 'merge-push', reply: 'はい')
+    pane('permit', op)
+    shown
+    assert_includes pane('hook', 'prompt', input: { 'prompt' => reply }), '許可は記録済み'
+    result = success('talk', 'result', @id)
+    label = result[/^permit: (.+) \(unused\)$/, 1]
+    assert_match(/\A#{op} owner\/repo main [a-f0-9]{16}\z/, label)
+    ['talk', 'use', @id, '--permit', label]
+  end
+
+  def test_merge_prompt_shows_fixed_prefix_and_impact_then_only_parent_consumes_once
+    prepare_merge
+    pane_refused('permit', 'push owner/repo main')
+    pane_refused('permit', 'merge', 'push owner/repo main')
+    pane_refused('permit', 'merge-push', '--with', '1')
+    pane('permit', 'merge-push')
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    message = JSON.parse(shown)['systemMessage']
+    [@base, "#{@through} included", 'feature/test', 'owner/repo', '対象 1 件', '1 file changed',
+     'サーバーの変更', '12 件成功', '本番の Web', 'origin/main に push', 'マージだけ'].each do |part|
+      assert_includes message, part
+    end
+    refute_includes message, "#{@tip} excluded"
+    utter('はい')
+    assert_includes File.read("#{@root}/notice"), "note #{@id} kind=task status=waiting from=talk"
+    p = talks.first.dig('conclusions', 0, 'permits', 0)
+    assert_equal @through, p.dig('plan', 'through')
+    label = Yarukoto::Talk.permit_label(p)
+    args = ['talk', 'use', @id, '--permit']
+    refused(*args, label)
+    assert_includes success('talk', 'result', @id), "#{label} (unused)"
+    refused(*args, label, env: { 'REX_BLOCK' => 'block:other' })
+    pane_refused('use', @id, '--permit', label)
+    ['push owner/repo main', label.sub('-push', ''), label.sub('main', 'other'),
+     label.sub('owner', 'other'), label.succ].each { |wrong| refused(*args, wrong) }
+    results = 2.times.map { Thread.new { cli(*args, label) } }.map(&:value)
+    assert_equal 1, results.count { |_, _, status| status.success? }, results.inspect
+    assert_includes results.map(&:first).join, "expected tree: #{git('rev-parse', "#{@through}^{tree}")}"
+    assert_includes success('talk', 'result', @id), '(used at'
+    assert_equal @base, git('rev-parse', 'main')
+    assert_equal @base, git('ls-remote', 'origin', 'refs/heads/main').split.first
+  end
+
+  def test_quick_merge_can_narrow_to_local_only_without_implying_push
+    prepare_merge(quick: true)
+    pane('permit', 'merge-push')
+    shown
+    pane_refused('answer', utter('マージだけ'))
+    assert_nil talks.first['pending']
+    assert_empty talks.first['conclusions']
+    pane('permit', 'merge')
+    assert_includes shown, 'push なし'
+    assert_includes pane('hook', 'prompt', input: { 'prompt' => 'hai' }), '許可は記録済み'
+    result = success('talk', 'result', @id)
+    label = result[/^permit: (.+) \(unused\)$/, 1]
+    assert_match(/\Amerge owner\/repo main /, label)
+    refused('talk', 'use', @id, '--permit', label.sub('merge', 'merge-push'))
+    refused('talk', 'use', @id, '--permit', 'push owner/repo main')
+    assert_includes success('talk', 'use', @id, '--permit', label), 'push なし'
+  end
+
+  def test_merge_requires_parent_plan_and_immediate_consent
+    make_checkout
+    make_item(1, repo: 'owner/repo')
+    refused(*merge_args, env: { 'REX_BLOCK' => 'block:other' })
+    refused(*merge_args[0...-2])
+    refused(*merge_args, '--impact', "ok\nhide")
+    open_item
+    pane('next')
+    pane_refused('permit', 'merge')
+    pane_refused(*merge_args.drop(1))
+    assert Yarukoto::Talk.denied?('git -C /tmp merge feature')
+    assert Yarukoto::Talk.denied?('yarukoto talk propose-merge task')
+    success(*merge_args)
+    pane('next')
+    pane_refused('permit', 'merge-push')
+    shown
+    pane_refused('answer', utter('はい'))
+    ['はい、でも待って', '何が変わる？', 'マージだけ', '<task-notification>auto'].each do |response|
+      pane('permit', 'merge')
+      shown
+      utter(response)
+      utter('はい')
+      assert_empty talks.first['conclusions']
+      assert_nil talks.first['pending']
+    end
+    pane('permit', 'merge')
+    shown
+    pane('hook', 'start', input: { 'source' => 'compact' })
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    pane('answer', utter('今回は見送ります'))
+    assert_empty talks.first.dig('conclusions', 0, 'permits')
+  end
+
+  def test_merge_reproposal_and_changed_impact_invalidate_displayed_prompt
+    prepare_merge
+    pane('permit', 'merge-push')
+    shown
+    success(*merge_args, '--push')
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    pane_refused('permit', 'merge-push')
+    pane('next')
+    pane('permit', 'merge-push')
+    shown
+    file = "#{@root}/store/#{@id}.md"
+    File.write(file, File.read(file).sub('本番の Web', '別の環境'))
+    assert_includes pane('hook', 'prompt', input: { 'prompt' => 'はい' }), '許可は記録していません'
+    assert_empty talks.first['conclusions']
+    assert_nil talks.first['pending']
+  end
+
+  def test_merge_use_refuses_changed_item_after_approval
+    prepare_merge(push: false)
+    args = approve_merge('merge')
+    success('note', @id, 'new request', '--from', 'oyakata')
+    assert_includes refused(*args), 'invalidated'
+    assert_includes success('talk', 'result', @id), '(invalid)'
+  end
+
+  def test_merge_use_refuses_a_lead_taken_over_after_approval
+    prepare_merge(lead: 'lead-synthetic')
+    args = approve_merge(reply: 'yes')
+    executable('muse-task', <<~'RUBY')
+      case ARGV.first
+      when 'parent' then puts 'block:parent'
+      when 'ls' then puts '[{"name":"lead-synthetic","taken":true}]'
+      end
+    RUBY
+    assert_includes refused(*args), 'working with this lead directly'
+    assert_includes refused(*merge_args), 'working with this lead directly'
+  end
+
+  def test_merge_use_refuses_changed_source_even_if_through_is_still_an_ancestor
+    prepare_merge
+    args = approve_merge
+    git('branch', '-f', 'feature/test', @through)
+    assert_includes refused(*args), 'invalidated'
+    git('branch', '-f', 'feature/test', @tip)
+    refused(*args)
+  end
+
+  def test_merge_use_refuses_remote_drift_and_never_retries_an_invalidated_permit
+    prepare_merge
+    args = approve_merge
+    git('clone', '--local', '--bare', '.', "#{@root}/moved.git")
+    git('--git-dir', "#{@root}/moved.git", 'update-ref', 'refs/heads/main', @through)
+    assert_includes refused(*args, env: { 'TEST_REMOTE' => "#{@root}/moved.git" }), 'origin/main differs'
+    refused(*args)
+  end
+
+  def test_merge_use_honors_withdrawal_and_correction
+    prepare_merge
+    args = approve_merge
+    pane('undo', @id)
+    success('talk', 'result', @id)
+    refused(*args)
+    success(*merge_args, '--push')
+    continue_talk
+    args = approve_merge
+    pane('answer', utter('待ってください'), '--item', @id)
+    success('talk', 'result', @id)
+    refused(*args)
   end
 
   def test_permission_requires_display_and_is_consumed_once
