@@ -1,0 +1,518 @@
+#!/bin/bash
+# Start and follow task-lead tasks in Rex tabs. Callers
+# outside Rex (Muse over SSH, launchd) have a minimal PATH, so the usual
+# install locations are added here and passed to the lead explicitly.
+set -euo pipefail
+
+export PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+
+SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STATE_DIR="${MUSE_TASK_STATE:-$HOME/.local/state/muse-task}"
+CODER_MODEL="${MUSE_TASK_CODER_MODEL:-gpt-6.1-sol}"
+CODER_EFFORT="${MUSE_TASK_CODER_EFFORT:-low}"
+
+usage() {
+    cat <<'USAGE'
+Usage:
+  muse-task start <repo> <task> [--title TEXT]
+                                      Open a tab in the parent's session, or a new named session
+  muse-task run <repo> <task> [secs]  Start a lead and wait; print the result file if it stopped
+  muse-task ls [--json]               List tasks with lead and result statuses
+  muse-task wait <name> [secs]        Wait until the lead stops working (default 600)
+  muse-task result <name>             Print the result file, or the screen if none yet
+  muse-task screen <name>             Print the lead's screen and scrollback
+  muse-task notify <name>             Tell the parent the lead finished
+  muse-task report <name> --doing TEXT [--needs TEXT]
+                                      Record what the lead is doing and what it waits for
+  muse-task say <name> <text>         Send an answer or instruction to the lead
+  muse-task trust <name>              Answer "Yes" to Claude's folder-trust dialog (after asonas approves)
+  muse-task close <name>              End the lead's tab, coders included; the result file stays
+  muse-task take <name>               Mark that asonas works with the lead directly
+  muse-task release <name>            Remove that mark
+  muse-task parent [--claim [--force]]
+                                      Print the parent's Rex pane, or make this pane the parent
+  muse-task tell <text>               Leave one line in the parent's inbox
+  muse-task inbox [--wait]            Print and empty the inbox; --wait blocks until it has a line
+
+<repo> is a path, or a name or owner/name known to ghq.
+--title sets the sidebar label (also accepted by run).
+--needs names who has to act: "asonas: <what>" or "<person>: <what>".
+While a lead is taken, say and trust fail, close fails until its terminal has
+ended, and notify sends nothing.
+The parent reads an inbox because text sent to its pane would be joined to,
+and submitted with, whatever asonas is typing there.
+Callers that open a new terminal per call (like Muse) should use run instead of separate start and wait.
+USAGE
+}
+
+die() { echo "muse-task: $*" >&2; exit 1; }
+
+resolve_repo() {
+    local arg="$1" matches
+    if [ -d "$arg" ]; then (cd "$arg" && pwd); return; fi
+    matches="$(ghq list --full-path --exact "$arg" 2>/dev/null || true)"
+    [ -n "$matches" ] || die "repository not found: $arg"
+    [ "$(printf '%s\n' "$matches" | wc -l | tr -d ' ')" = 1 ] \
+        || die "ambiguous repository $arg; use owner/name:
+$matches"
+    printf '%s\n' "$matches"
+}
+
+task_dir() {
+    local d="$STATE_DIR/$1"
+    [ -f "$d/meta" ] || die "unknown task: $1 (see muse-task ls)"
+    printf '%s\n' "$d"
+}
+
+parse_title() {
+    TITLE="" HAS_TITLE=0 ARGS=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --title)
+                [ $# -ge 2 ] || { usage >&2; exit 2; }
+                TITLE="$(printf '%s' "$2" | tr '\r\n\t' '   ' | sed 's/^ *//;s/ *$//')"
+                [ -n "$TITLE" ] && [ "$(printf '%s' "$TITLE" | jq -Rs length)" -le 128 ] || die "title must contain 1 to 128 characters"
+                HAS_TITLE=1; shift 2 ;;
+            *) ARGS+=("$1"); shift ;;
+        esac
+    done
+}
+
+cmd_start() {
+    parse_title "$@"
+    set -- ${ARGS[@]+"${ARGS[@]}"}
+    [ $# -eq 2 ] || { usage >&2; exit 2; }
+    local repo base name dir result prompt out stamp suffix attempt base_limit label parent code=3
+    repo="$(resolve_repo "$1")"
+    base="$(basename "$repo" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-\n' '-' | cut -c1-13)"
+    mkdir -p "$STATE_DIR"
+    stamp="$(date +%m%d%H%M%S)"
+    attempt=1
+    suffix=""
+    while :; do
+        base_limit=$((13 - ${#suffix}))
+        name="lead-${base:0:base_limit}-${stamp}${suffix}"
+        dir="$STATE_DIR/$name"
+        if mkdir "$dir" 2>/dev/null; then break; fi
+        [ -d "$dir" ] || die "cannot create task folder: $dir"
+        [ "$attempt" -lt 99 ] || die "too many task name collisions: $name"
+        attempt=$((attempt + 1))
+        suffix="-$attempt"
+    done
+    result="$dir/result.md"
+    label="${TITLE:-$name}"
+    [ "$HAS_TITLE" = 0 ] || printf '%s\n' "$TITLE" > "$dir/title"
+    printf '%s\n' "$2" > "$dir/task.md"
+    printf 'repo=%s\nstarted=%s\n' "$repo" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$dir/meta"
+
+    prompt="Read ${SKILL_DIR}/SKILL.md and act as the lead it describes.
+Repository: ${repo}
+Result file: ${result}
+Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}
+Task:
+$2"
+
+    parent="$(parent_block)"
+    if [ -n "$parent" ]; then
+        code=0
+        out="$(rex window new -s "$parent" "$label" -c "$repo" --focus=false --json \
+            -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" "$prompt")" || code=$?
+    fi
+    case "$code" in
+        0) ;;
+        3) out="$(rex new "$name" --window "$label" -c "$repo" --json \
+               -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" "$prompt")" \
+               || { command rm -rf "$dir"; die "rex new failed: $out"; } ;;
+        *) command rm -rf "$dir"; die "rex window new failed: $out" ;;
+    esac
+    printf '%s\n' "$out" > "$dir/launch.json"
+    echo "name: $name"
+    echo "tab: $label"
+    [ "$code" != 3 ] || echo "session: $name"
+    echo "repo: $repo"
+    echo "result: $result"
+}
+
+block_of() {
+    jq -r '.initial_windows[0].block_ids[0] // .block_ids[0] // empty' "$STATE_DIR/$1/launch.json" 2>/dev/null || true
+}
+
+# Rex looks for -b only inside one session, and a pane's ID also names its
+# session, so every call passes the ID as both.
+#
+# What Claude reports to Rex: idle, working, done, blocked or error. Before its
+# first report the state is "starting", or "exited" if the program already
+# ended. "gone" means that Rex answered and has no such pane.
+status_of() {
+    local block out code=0 state
+    block="$(block_of "$1")"
+    [ -n "$block" ] || { echo gone; return; }
+    out="$(rex block call -s "$block" -b "$block" program_status 2>/dev/null)" || code=$?
+    case "$code" in
+        0) ;;
+        3) echo gone; return ;;
+        *) echo unreachable; return ;;
+    esac
+    state="$(printf '%s' "$out" | jq -r '[.records[] | select(.id == null)][0].state // empty')"
+    if [ -z "$state" ]; then
+        state=starting
+        rex block call -s "$block" -b "$block" process 2>/dev/null | jq -e '.last_exit != null' > /dev/null && state=exited
+    fi
+    echo "$state"
+}
+
+screen() {
+    local block; block="$(block_of "$1")"
+    rex capture -s "$block" -b "$block" --trim 2>/dev/null
+}
+
+asks_trust() { screen "$1" | grep -q "trust this folder"; }
+
+result_status() {
+    local status
+    status="$(awk '/^status:/ { sub(/^status:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$1" 2>/dev/null)" || status=unknown
+    [[ "$status" =~ ^[a-z-]+$ ]] || status=unknown
+    printf '%s\n' "$status"
+}
+
+refuse_taken() {
+    [ ! -e "$STATE_DIR/$1/taken" ] \
+        || die "asonas is working with $1 directly; muse-task release $1 ends that"
+}
+
+# One tab-separated line or one JSON object per task.
+list_tasks() {
+    local format="$1" d name repo state result taken title
+    for d in "$STATE_DIR"/*/; do
+        [ -f "$d/meta" ] || continue
+        name="$(basename "$d")"
+        repo="$(sed -n 's/^repo=//p' "$d/meta")"
+        state="$(status_of "$name")"
+        result="$([ -f "$d/result.md" ] && result_status "$d/result.md" || echo no-result)"
+        taken="$([ -e "$d/taken" ] && echo taken || echo -)"
+        title="$(cat "$d/title" 2>/dev/null || true)"
+        if [ "$format" = text ]; then
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$state" "$result" "$repo" "$taken" "${title:--}"
+            continue
+        fi
+        [ "$state" != unreachable ] || die "cannot reach Rex, so lead states are unknown"
+        jq -nc --arg title "$title" --arg name "$name" --arg state "$state" --arg result "$result" --arg repo "$repo" \
+            --arg taken "$taken" --arg started "$(sed -n 's/^started=//p' "$d/meta")" --arg status "$(cat "$d/status.json" 2>/dev/null || true)" \
+            '($status | try fromjson catch null | if type == "object" then . else {} end) as $s
+             | {name: $name, state: $state, result: $result, repo: $repo, started: $started, taken: ($taken == "taken"),
+                title: (if $title == "" then null else $title end), doing: $s.doing, needs: $s.needs, updated_at: $s.updated_at}' \
+            || die "cannot list $name"
+    done
+}
+
+cmd_ls() {
+    local rows
+    case "$*" in
+        "")
+            [ -d "$STATE_DIR" ] || { echo "no tasks"; return; }
+            list_tasks text ;;
+        --json)
+            rows="$(list_tasks json)" || exit $?
+            printf '%s' "$rows" | jq -s . ;;
+        *) usage >&2; exit 2 ;;
+    esac
+}
+
+cmd_report() {
+    [ $# -ge 1 ] || { usage >&2; exit 2; }
+    local name="$1" doing="" needs="" d tmp
+    shift
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || { usage >&2; exit 2; }
+        case "$1" in
+            --doing) doing="$2" ;;
+            --needs) needs="$2" ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        shift 2
+    done
+    [[ "$doing" =~ [^[:space:]] ]] || die "report needs --doing TEXT"
+    d="$(task_dir "$name")"
+    tmp="$d/.status.json.$$"
+    jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg doing "$doing" --arg needs "$needs" \
+        'def line: gsub("[\r\n]+"; " ");
+         {updated_at: $at, doing: ($doing | line), needs: ($needs | line)}' > "$tmp"
+    mv -f "$tmp" "$d/status.json"
+    echo "reported $name"
+}
+
+cmd_take() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    local d; d="$(task_dir "$1")"
+    : > "$d/taken"
+    echo "taken $1"
+}
+
+cmd_release() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    local d; d="$(task_dir "$1")"
+    rm -f "$d/taken"
+    echo "released $1"
+}
+
+cmd_wait() {
+    [ $# -ge 1 ] || { usage >&2; exit 2; }
+    task_dir "$1" > /dev/null
+    local state started="$SECONDS" limit="${2:-600}"
+    while :; do
+        state="$(status_of "$1")"
+        case "$state" in
+            working) ;;
+            starting)
+                [ $((SECONDS - started)) -lt 60 ] || {
+                    echo "starting: no agent status after 60s; check with muse-task result $1"; return; } ;;
+            *) break ;;
+        esac
+        [ $((SECONDS - started)) -lt "$limit" ] || {
+            echo "still working (wait again, or read the result so far)"; return; }
+        sleep 2
+    done
+    if [ "$state" = blocked ] && asks_trust "$1"; then
+        echo "blocked: Claude asks whether to trust the repository folder."
+        echo "Ask asonas. If approved: muse-task trust $1"
+        return
+    fi
+    echo "stopped: $state"
+}
+
+cmd_run() {
+    parse_title "$@"
+    set -- ${ARGS[@]+"${ARGS[@]}"}
+    [ $# -eq 2 ] || [ $# -eq 3 ] || { usage >&2; exit 2; }
+    local out name w
+    if [ "$HAS_TITLE" = 1 ]; then
+        out="$(cmd_start "$1" "$2" --title "$TITLE")" || exit $?
+    else
+        out="$(cmd_start "$1" "$2")" || exit $?
+    fi
+    printf '%s\n' "$out"
+    name="$(printf '%s\n' "$out" | sed -n 's/^name: //p')"
+    w="$(cmd_wait "$name" ${3:+"$3"})"
+    printf '%s\n' "$w"
+    if [[ "$w" == stopped:* ]] && [ -f "$STATE_DIR/$name/result.md" ]; then
+        cat "$STATE_DIR/$name/result.md"
+    fi
+}
+
+cmd_result() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    local d; d="$(task_dir "$1")"
+    if [ -f "$d/result.md" ]; then
+        cat "$d/result.md"
+    else
+        echo "(no result file yet; status: $(status_of "$1"); last screen lines follow)"
+        screen "$1" | tail -40 | grep . || echo "(terminal is gone)"
+    fi
+}
+
+cmd_notify() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    local name="$1" dir result
+    case "$name" in
+        */*|*$'\n'*|*$'\r'*) echo "muse-task: warning: invalid task name; not notified" >&2; return 0 ;;
+    esac
+    dir="$STATE_DIR/$name"
+    [ -f "$dir/meta" ] || {
+        echo "muse-task: warning: unknown task: $name; not notified" >&2; return 0;
+    }
+    if [ -e "$dir/taken" ]; then
+        echo "$name is taken: asonas is working with it directly; not notified"
+        return 0
+    fi
+    result="$dir/result.md"
+    cmd_tell "[muse-task] $name finished: status=$(result_status "$result") result=$result"
+}
+
+parent_block() { cat "$STATE_DIR/parent" 2>/dev/null || true; }
+
+cmd_parent() {
+    local current code=0
+    current="$(parent_block)"
+    case "$*" in
+        "") [ -n "$current" ] || die "no parent; run muse-task parent --claim in its Rex pane"
+            echo "$current"; return ;;
+        --claim|"--claim --force") ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    [ -n "${REX_BLOCK:-}" ] || die "not in a Rex pane (REX_BLOCK is not set)"
+    if [ -n "$current" ] && [ "$current" != "$REX_BLOCK" ] && [ "$*" = --claim ]; then
+        rex block inspect "$current" -s "$current" --json > /dev/null 2>&1 || code=$?
+        [ "$code" = 3 ] || die "$current is the parent; if asonas agrees to move it here, add --force"
+    fi
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$REX_BLOCK" > "$STATE_DIR/parent"
+    echo "$REX_BLOCK"
+}
+
+cmd_tell() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$(printf '%s' "$1" | tr '\r\n' '  ')" >> "$STATE_DIR/inbox"
+    [ -n "$(parent_block)" ] || echo "muse-task: no parent yet; it reads this when it starts" >&2
+}
+
+# Only the newest reader waits, so that one left over from an earlier parent
+# cannot take the lines.
+cmd_inbox() {
+    local inbox="$STATE_DIR/inbox" reader="$STATE_DIR/inbox.reader" taken="$STATE_DIR/inbox.$$"
+    case "$*" in ""|--wait) ;; *) usage >&2; exit 2 ;; esac
+    mkdir -p "$STATE_DIR"
+    if [ "$*" = --wait ]; then
+        echo "$$" > "$reader"
+        while [ ! -s "$inbox" ]; do
+            sleep 1
+            [ "$(cat "$reader")" = "$$" ] || { echo "another reader is waiting"; return; }
+        done
+    fi
+    mv -f "$inbox" "$taken" 2>/dev/null || return 0
+    cat "$taken"
+    rm -f "$taken"
+}
+
+# Enter would answer a dialog instead of sending the text.
+cmd_say() {
+    [ $# -eq 2 ] || { usage >&2; exit 2; }
+    task_dir "$1" > /dev/null
+    refuse_taken "$1"
+    local state block
+    state="$(status_of "$1")"
+    case "$state" in
+        idle|working|done|error) ;;
+        *) die "$1 is $state and cannot take text; see muse-task result $1" ;;
+    esac
+    block="$(block_of "$1")"
+    # The prefix tells a relayed answer apart from asonas typing there.
+    rex send -s "$block" -b "$block" "[muse-task] say: $2" > /dev/null
+    rex send-key -s "$block" -b "$block" enter > /dev/null
+    echo "sent to $1"
+}
+
+# Answers Claude's folder-trust dialog with "Yes". Run only after asonas
+# approves trusting that repository.
+cmd_trust() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    task_dir "$1" > /dev/null
+    refuse_taken "$1"
+    asks_trust "$1" || die "$1 is not asking for folder trust"
+    local block; block="$(block_of "$1")"
+    rex send-key -s "$block" -b "$block" down enter > /dev/null
+    echo "trusted; the lead continues. Use muse-task wait $1"
+}
+
+# The API finds tabs in any session and exits zero even for missing targets.
+resolve_targets() {
+    local queries out
+    queries="$(printf '%s\n' "$@" | jq -Rsc 'split("\n")[:-1] | {kinds:["window","block"], queries:.}')"
+    out="$(rex api call target.resolve "$queries")" || die "cannot resolve Rex targets"
+    printf '%s' "$out" | jq -e --argjson q "$queries" '
+        (.results | type == "array" and length == ($q.queries | length)) and
+        ([.results[].query] == $q.queries) and
+        all(.results[]; (.status == "not_found") or
+            (.status == "resolved" and (.target | type == "object") and
+             (if (.query | startswith("window:")) then
+                 (.target.window_id | type == "string" and length > 0) else true end) and
+             (.target.session_id | type == "string" and length > 0)))' > /dev/null \
+        || die "unusable Rex target resolution"
+    printf '%s\n' "$out"
+}
+
+# Leads stay alive for follow-up answers, so they are ended explicitly.
+# Coders in the lead's tab end with it.
+cmd_close() {
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    local d code=0; d="$(task_dir "$1")"
+    [ "$(status_of "$1")" = gone ] || refuse_taken "$1"
+    local block window resolved target session other protected p old inspect
+    local queries=() guards=()
+    block="$(block_of "$1")"
+    window="$(jq -r '.initial_windows[0].window_id // .window_id // empty' "$d/launch.json" 2>/dev/null || true)"
+    [ -z "$block" ] || queries+=("$block")
+    [ -z "$window" ] || queries+=("$window")
+    if [ "${#queries[@]}" -gt 0 ]; then
+        resolved="$(resolve_targets "${queries[@]}")" || exit $?
+        target="$(printf '%s' "$resolved" | jq -c --arg b "$block" --arg w "$window" '
+            ([.results[] | select(.query == $b and .status == "resolved") | .target][0]) as $b
+            | if $b.window_id != null then $b else
+                ([.results[] | select(.query == $w and .status == "resolved") | .target][0] // {}) end')"
+        window="$(printf '%s' "$target" | jq -r '.window_id // empty')"
+        session="$(printf '%s' "$target" | jq -r '.session_id // empty')"
+        if [ -n "$window" ]; then
+            p="$(parent_block)"; [ -z "$p" ] || guards+=("$p")
+            for other in "$STATE_DIR"/*/; do
+                [ -f "$other/meta" ] || continue
+                [ "$(basename "$other")" != "$1" ] || continue
+                p="$(block_of "$(basename "$other")")"
+                [ -z "$p" ] || guards+=("$p")
+            done
+            if [ "${#guards[@]}" -gt 0 ]; then
+                protected="$(resolve_targets "${guards[@]}")" || exit $?
+                printf '%s' "$protected" | jq -e --arg w "$window" 'any(.results[]; .status == "resolved" and .target.window_id == $w)' > /dev/null \
+                    && die "$1 shares its tab with the parent or another lead; move its pane to a tab of its own first"
+            fi
+        fi
+        if printf '%s' "$resolved" | jq -e --arg b "$block" 'any(.results[]; .query == $b and .status == "resolved" and .target.window_id == null)' > /dev/null; then
+            code=0
+            rex block close "$block" -s "$block" > /dev/null 2>&1 || code=$?
+            case "$code" in 0|3) ;; *) die "cannot close detached lead pane" ;; esac
+        fi
+        if [ -n "$window" ]; then
+            code=0
+            rex window close "$window" -s "$session" > /dev/null 2>&1 || code=$?
+            case "$code" in 0|3) ;; *) die "cannot close lead tab" ;; esac
+        fi
+    fi
+    # Closing the last tab leaves an empty session, which Rex shows without a
+    # "windows" key; sessions with tabs may hold the parent or other leads.
+    old="$(jq -r 'if .initial_windows != null then .session_id // empty else empty end' "$d/launch.json" 2>/dev/null || true)"
+    if [ -n "$old" ]; then
+        code=0
+        inspect="$(rex session inspect "$old" --json 2>/dev/null)" || code=$?
+        case "$code" in
+            0)
+                printf '%s' "$inspect" | jq -e --arg id "$old" '.session_id == $id' > /dev/null || die "unusable session inspection"
+                if printf '%s' "$inspect" | jq -e '(.windows // []) == [] and .active_window_id == null' > /dev/null; then
+                    code=0
+                    rex kill "$old" > /dev/null 2>&1 || code=$?
+                    case "$code" in 0|3) ;; *) die "cannot end empty session" ;; esac
+                else echo "leaving session $old: windows remain" >&2; fi ;;
+            3) ;;
+            *) die "cannot inspect lead session" ;;
+        esac
+    fi
+    echo "closed $1"
+}
+
+if [ -n "${YARUKOTO_TALK:-}" ]; then
+    case "${1:-}" in
+        ls|result|screen|-h|--help|help) ;;
+        parent) [ $# -eq 1 ] || die 'this pane only discusses its item' ;;
+        *) die 'this pane only discusses its item' ;;
+    esac
+fi
+
+case "${1:-}" in
+    start) shift; cmd_start "$@" ;;
+    run) shift; cmd_run "$@" ;;
+    ls) shift; cmd_ls "$@" ;;
+    wait) shift; cmd_wait "$@" ;;
+    result) shift; cmd_result "$@" ;;
+    screen) shift; [ $# -eq 1 ] || { usage >&2; exit 2; }
+            task_dir "$1" > /dev/null; screen "$1" || die "$1 has no screen; it is $(status_of "$1")" ;;
+    notify) shift; cmd_notify "$@" ;;
+    report) shift; cmd_report "$@" ;;
+    say) shift; cmd_say "$@" ;;
+    trust) shift; cmd_trust "$@" ;;
+    close) shift; cmd_close "$@" ;;
+    take) shift; cmd_take "$@" ;;
+    release) shift; cmd_release "$@" ;;
+    parent) shift; cmd_parent "$@" ;;
+    tell) shift; cmd_tell "$@" ;;
+    inbox) shift; cmd_inbox "$@" ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

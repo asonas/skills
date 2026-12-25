@@ -102,7 +102,7 @@ module Yarukoto
   # muse-task owns the Rex panes and the parent's inbox.
   def muse_task(*args)
     script = ENV['YARUKOTO_MUSE_TASK'].to_s
-    script = File.join(SKILL_DIR, '..', 'herdr-lead', 'scripts', 'muse-task') if script.empty?
+    script = File.join(SKILL_DIR, '..', 'task-lead', 'scripts', 'muse-task') if script.empty?
     out, err, status = Open3.capture3(script, *args)
     raise Error, err.strip unless status.success?
 

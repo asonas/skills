@@ -4,7 +4,7 @@
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-script="$root/skills/herdr-lead/scripts/muse-task"
+script="$root/skills/task-lead/scripts/muse-task"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/muse-task-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -53,6 +53,13 @@ chmod +x "$tmp/bin/rex" "$tmp/bin/ghq"
 export PATH="$tmp/bin:$PATH" MUSE_TASK_STATE="$tmp/state" FAKE_REX_LOG="$tmp/rex.log"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# An old wrapper must start the renamed skill, not a second copy of the lead.
+MUSE_TASK_STATE="$tmp/legacy" FAKE_REX_LOG="$tmp/legacy.log" \
+    "$root/skills/herdr-lead/scripts/muse-task" start widget "Check compatibility" > /dev/null
+grep -aFq "$root/skills/task-lead/SKILL.md" "$tmp/legacy.log" || fail "old wrapper missed task-lead"
+grep -qx 'name: task-lead' "$root/skills/task-lead/SKILL.md" || fail "wrong skill name"
+[ ! -f "$root/skills/herdr-lead/SKILL.md" ] || fail "old skill still registered"
+
 out="$("$script" start widget "Fix the typo in README")"
 name="$(printf '%s\n' "$out" | sed -n 's/^name: //p')"
 [[ "$name" =~ ^lead-widget-[0-9]{10}$ ]] || fail "unexpected name: $name"
@@ -61,7 +68,7 @@ printf '%s\n' "$out" | grep -qx "session: $name" || fail "session not reported"
 
 launch="$(tr "\0" " " < "$tmp/rex.log")"
 for want in "new $name --window $name -c $tmp/repos/github.com/acme/widget --json --" \
-    "claude --permission-mode auto" "$root/skills/herdr-lead/SKILL.md" \
+    "claude --permission-mode auto" "$root/skills/task-lead/SKILL.md" \
     "Result file: $tmp/state/$name/result.md" "Fix the typo in README"; do
     [[ "$launch" == *"$want"* ]] || fail "launch lacks: $want"
 done
