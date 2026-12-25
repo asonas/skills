@@ -34,6 +34,7 @@ class YarukotoTalkTest < Minitest::Test
              'YARUKOTO_STATE' => "#{@root}/state", 'CLAUDE_CONFIG_DIR' => "#{@root}/config",
              'YARUKOTO_MUSE_TASK' => "#{@root}/bin/muse-task", 'VAULT_HOST' => 'synthetic',
              'REX_BLOCK' => 'block:parent', 'YARUKOTO_TALK' => nil, 'YARUKOTO_TALK_START_WAIT' => '2',
+             'CLAUDE_ENV_FILE' => nil,
              'TALK_TEST_ROOT' => @root, 'TALK_TEST_CLI' => @cli }
     File.write("#{@root}/store/yarukoto-config.md", "---\noyakata_hosts:\n  personal: synthetic\n  work: other\n---\n")
     File.write("#{@root}/blocks/block:parent", JSON.generate('last_exit' => nil,
@@ -550,6 +551,20 @@ class YarukotoTalkTest < Minitest::Test
     assert_equal '1', File.read("#{@root}/count")
   end
 
+  def assert_talk_commands(args)
+    prompt = args[args.index('--append-system-prompt') + 1]
+    allowed = args[args.index('--allowedTools') + 1].split(',')
+    commands = %w[next answer permit later undo].map { |action| "yarukoto talk #{action}" } + ['yarukoto show']
+    assert_equal commands.map { |command| "Bash(#{command}:*)" }, allowed
+    commands.each { |command| assert_includes prompt, "`#{command}" }
+    refute_includes prompt, File.dirname(@cli)
+    hooks = JSON.parse(args[args.index('--settings') + 1]).fetch('hooks')
+    hooks.each_value do |rules|
+      command = rules.first.fetch('hooks').first.fetch('command')
+      assert_equal [@cli.delete_suffix('.rb'), 'talk', 'hook'], Shellwords.split(command).take(3)
+    end
+  end
+
   def test_launch_arguments_keep_prompt_last
     open_item
     argv = File.read("#{@root}/argv").split("\0\n").map { |r| r.split("\0") }.find { |r| r.first == 'split' }
@@ -563,6 +578,8 @@ class YarukotoTalkTest < Minitest::Test
     refute_includes argv.join, 'SECRET BODY'
     refute_includes argv.join, @id
     assert_equal 5, JSON.parse(argv[argv.index('--settings') + 1])['hooks'].size
+    assert_talk_commands(argv)
+    assert_includes argv, "PATH=#{File.dirname(@cli)}:#{@env['PATH']}"
   end
 
   def test_foreground_cwd_wins_over_child_and_ancestors
@@ -714,7 +731,7 @@ class YarukotoTalkTest < Minitest::Test
     open_item
     env = { 'YARUKOTO_TALK' => talks.first['id'] }
     %w[compact clear].each do |source|
-      assert_includes JSON.parse(success('talk', 'hook', 'start', env: env, input: { 'source' => source })).dig('hookSpecificOutput', 'additionalContext'), 'talk next'
+      assert_includes JSON.parse(success('talk', 'hook', 'start', env: env, input: { 'source' => source })).dig('hookSpecificOutput', 'additionalContext'), '`yarukoto talk next`'
     end
     assert_equal '', success('talk', 'hook', 'start', env: env, input: { 'source' => 'fork' })
   end
