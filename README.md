@@ -74,6 +74,7 @@ mise exec -- ruby test/vault_state_test.rb
 mise exec -- ruby test/meet_notes_sync_test.rb
 mise exec -- ruby test/yarukoto_test.rb
 mise exec -- ruby test/yarukoto_board_test.rb
+mise exec -- ruby test/yarukoto_board_question_test.rb
 mise exec -- ruby test/yarukoto_watch_test.rb
 mise exec -- ruby test/yarukoto_talk_test.rb
 mise exec -- ruby test/yarukoto_quick_picker_test.rb

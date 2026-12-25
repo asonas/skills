@@ -44,7 +44,7 @@ module Yarukoto
   SKILL_DIR = File.expand_path('..', __dir__)
   # Entries by these sources ask or answer. agent, herdr and watch entries are
   # reports, so they do not change whose turn it is.
-  SPOKEN_ENTRY = /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (asonas|muse|oyakata|talk): (.*)$/
+  SPOKEN_ENTRY = /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (asonas|muse|oyakata|talk): (.*)$((?:\n(?:[ \t]{2}[^\n]*|[ \t]*$))*)/
   ANSWERERS = %w[asonas muse talk].freeze
   GONE_STATES = %w[unlisted exited gone].freeze
   LEAD_STALE_AFTER = 2 * 60 * 60
@@ -1180,17 +1180,17 @@ module Yarukoto
     nil
   end
 
-  # [source, first line] of the latest entry that asks or answers.
+  # [source, first line, continuation] of the latest entry that asks or answers.
   def last_spoken(body, id)
     entries = body.split(NOTES_LINE, 2)[1].to_s.scan(SPOKEN_ENTRY)
-    entries.reverse_each.with_index do |(speaker, text), index|
+    entries.reverse_each.with_index do |(speaker, text, continuation), index|
       next if speaker == "talk" && text.match?(/ \^[0-9a-f]{12}\z/) && entries[0...entries.length - index - 1].any? { |source, line| source == "talk" && line.end_with?(text[-14..]) }
       if speaker == 'talk'
         # Synced talk notes count only when this machine confirmed their text.
         require_relative 'yarukoto_talk'
         next unless Talk.confirmed?(id, text)
       end
-      return [speaker, text]
+      return [speaker, text, continuation]
     end
     [nil, '']
   end
@@ -1308,6 +1308,15 @@ module Yarukoto
       needs = known&.dig(data['lead'].to_s, 'needs').to_s
       [needs.delete_prefix('asonas:').strip, data['lead']] if needs.start_with?('asonas:')
     end
+  end
+
+  # Numbering, asks and talk records continue to use the first line as their key.
+  def open_question_full(data, body, question)
+    return unless question
+    return question[0] unless data['status'] == 'waiting'
+
+    _, first, continuation = last_spoken(body, data['id'])
+    (first + continuation.to_s.gsub(/^ {2}/, '')).strip
   end
 
   def lead_question_task?(data)

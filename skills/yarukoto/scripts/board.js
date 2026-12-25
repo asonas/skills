@@ -31,8 +31,9 @@ let bandNodes = new Map();
 let lanes = [];
 let hasLoaded = false;
 let composing = false;
-const questionText = item => item.ask?.question || '質問が書かれていません';
-const questionValue = item => [item.ask.number, item.ask.question];
+// ask_full carries the complete note while ask.question remains the numbering key.
+const questionText = item => item.ask_full || item.ask?.question || '質問が書かれていません';
+const questionValue = item => [item.ask.number, item.ask.question, item.ask_full];
 const sameQuestion = (value, item) => JSON.stringify(value) === JSON.stringify(questionValue(item));
 
 function focusPosition() {
@@ -101,9 +102,10 @@ function toggleMenu(trigger, panel) {
 }
 
 function measurePreviews() {
-  for (const preview of $('board').querySelectorAll('.question-preview')) {
+  for (const preview of $('board').querySelectorAll('.question-text')) {
     const hint = preview.parentElement.querySelector('.full-hint');
-    hint.hidden = preview.hidden || preview.scrollHeight <= preview.clientHeight + 1;
+    const row = preview.closest('.question');
+    hint.hidden = row.classList.contains('expanded') || (!row.dataset.continued && preview.scrollHeight <= preview.clientHeight + 1);
   }
 }
 const previewObserver = new ResizeObserver(measurePreviews);
@@ -360,11 +362,142 @@ function itemMeta(item, includeCategory = true) {
   return meta;
 }
 
+// Classify only explicit headings; never infer meaning from prose.
+function questionKind(label) {
+  if (/^(判断を求める|決めてほしい(?:事|こと)|決める(?:事|こと)|質問)$/.test(label)) return 'decision';
+  if (/^(選択肢|候補)$/.test(label)) return 'options';
+  if (/^(推奨|おすすめ)$/.test(label)) return 'recommendation';
+  return 'other';
+}
+
+// Scan each line once and retain exact source ranges for lossless rendering.
+function questionParts(text) {
+  text = String(text || '');
+  if (!text) return [];
+  const heading = /([^\s。:：、「」()（）]{2,12}(?:（[^）\n]*）|\([^）)\n]*\))?)(?::(?=\s|$)|：(?!\d))/uy;
+  const option = /(?:[（(]([A-Z])[）)]|([A-Z])(?:案|（推奨）|\(推奨\))?(?::(?=\s|$)|：(?!\d)|\.(?=\s|$)|\)))/uy;
+  const candidates = [];
+  let scope = 'decision', optionLine = false;
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const prefix = line.match(/^[ \t]*(?:- |・)?/)[0];
+    optionLine = false;
+    let sentence = false;
+    for (let i = prefix.length; i < line.length; i++) {
+      const lineStart = i === prefix.length;
+      heading.lastIndex = i;
+      const h = (lineStart || (sentence && !optionLine)) && heading.exec(line);
+      if (h) {
+        const label = h[1].replace(/[（(].*$/, '');
+        scope = questionKind(label);
+        candidates.push({start: offset + (lineStart ? 0 : i), label, marker: (lineStart ? prefix : '') + h[0], kind: 'heading'});
+        i += h[0].length - 1; sentence = false; continue;
+      }
+      option.lastIndex = i;
+      const allowed = lineStart || (!optionLine && (scope === 'options' ? /[\s。？！?!、，,；;]/.test(line[i - 1] || '') : scope === 'decision' && sentence));
+      const o = allowed && option.exec(line);
+      if (o) {
+        candidates.push({start: offset + (lineStart ? 0 : i), letter: o[1] || o[2], marker: (lineStart ? prefix : '') + o[0], kind: 'option'});
+        if (lineStart) optionLine = true;
+        i += o[0].length - 1; sentence = false; continue;
+      }
+      if (!/\s/.test(line[i])) sentence = /[。？！]/.test(line[i]) || (/[?!]/.test(line[i]) && /\s/.test(line[i + 1] || ''));
+    }
+    offset += line.length + 1;
+  }
+  const groups = [];
+  let group = [];
+  for (const c of candidates) {
+    if (c.kind === 'heading') { if (group.length) groups.push(group); group = []; }
+    else group.push(c);
+  }
+  if (group.length) groups.push(group);
+  let valid = groups.filter(g => g.length >= 2 && g.every((c, i) => c.letter === String.fromCharCode(65 + i)));
+  if (valid.length > 1) valid = valid.filter(g => {
+    const previous = candidates.slice(0, candidates.indexOf(g[0])).filter(c => c.kind === 'heading').at(-1);
+    return previous && questionKind(previous.label) === 'options';
+  });
+  const accepted = new Set(valid.length === 1 ? valid[0] : []);
+  const beginsWithOption = candidates[0]?.kind === 'option' && !text.slice(0, candidates[0].start).trim();
+  const cuts = candidates.filter(c => c.kind === 'heading' || (!beginsWithOption && accepted.has(c)));
+  if (!cuts.length || cuts[0].start !== 0) cuts.unshift({start: 0, kind: 'text', marker: ''});
+  return cuts.map((c, i) => ({...c, end: cuts[i + 1]?.start ?? text.length, text: text.slice(c.start, cuts[i + 1]?.start ?? text.length)}));
+}
+
+// Promote only explicit decision material; leave supporting evidence in source order.
+function questionLayout(text) {
+  const parts = questionParts(text);
+  const decisions = parts.filter(p => questionKind(p.label) === 'decision');
+  const recommendations = parts.filter(p => questionKind(p.label) === 'recommendation');
+  const choices = parts.filter(p => questionKind(p.label) === 'options');
+  const ambiguous = decisions.length > 1 || recommendations.length > 1 || choices.length > 1;
+  const first = (!ambiguous && decisions[0]) || parts[0];
+  const options = parts.filter(p => p.kind === 'option');
+  const promoted = new Set();
+  if (!ambiguous) {
+    for (const part of [...choices, ...options, ...recommendations]) {
+      if (part !== first) promoted.add(part);
+    }
+    const before = parts[parts.indexOf(options[0]) - 1];
+    if (before && before !== first && before.kind === 'heading' && !before.text.slice(before.marker.length).trim()) {
+      const following = [...promoted];
+      promoted.clear();
+      for (const part of following) {
+        if (part === options[0]) promoted.add(before);
+        promoted.add(part);
+      }
+    }
+  }
+  const body = first ? first.text.slice((first.marker || '').length).trim() : '';
+  const lines = body.split('\n');
+  const title = lines.shift() || (first?.marker || '').trim();
+  const label = body ? first?.marker || '' : '';
+  const recommendation = recommendations.length === 1 ? recommendations[0].text.slice(recommendations[0].marker.length).trim() : '';
+  const match = recommendation.match(/^(?:[（(]([A-Z])[）)]|([A-Z]))(?:案)?(?=[。．.(（\n]|$)/u);
+  const decision = [...promoted];
+  const rest = parts.filter(part => part !== first && !promoted.has(part));
+  return {label, decision, rest, title, remainder: lines.join('\n').trim(), plain: (title.match(/[。？！]/g) || []).length >= 3,
+    recommended: !ambiguous && match && options.some(p => p.letter === (match[1] || match[2])) ? match[1] || match[2] : null};
+}
+
+// Build decision and supporting sections from literal text, omitting empty containers.
+function questionDetail(layout) {
+  const decision = el('div', null, 'question-decision');
+  const rest = el('div', null, 'question-rest');
+  if (layout.remainder) decision.append(el('p', layout.remainder, 'question-paragraph'));
+  let list = null;
+  for (const part of [...layout.decision, ...layout.rest]) {
+    const container = layout.decision.includes(part) ? decision : rest;
+    if (part.kind === 'option') {
+      if (!list) { list = el('ul', null, 'question-options'); list.setAttribute('role', 'list'); container.append(list); }
+      const row = el('li', null, 'question-option');
+      const body = el('span', null, 'option-body');
+      if (layout.recommended === part.letter && !part.marker.includes('推奨')) body.append(el('span', '推奨', 'recommended'), '　');
+      body.append(part.text.slice(part.marker.length).trim());
+      row.append(el('span', part.marker, 'option-mark'), body); list.append(row);
+    } else {
+      list = null;
+      const section = el('div', null, 'question-part' + (questionKind(part.label) === 'recommendation' ? ' recommendation' : ''));
+      if (part.marker) section.append(el('p', part.marker, 'question-label'));
+      const content = part.text.slice((part.marker || '').length).trim();
+      if (content) section.append(el('p', content));
+      container.append(section);
+    }
+  }
+  return [decision, rest].filter(node => node.children.length);
+}
+
+// Keep destination labels readable without changing other cards' links.
+function destination(anchor) {
+  const url = new URL(anchor.href);
+  const github = url.hostname === 'github.com' && url.pathname.match(/^\/([^/]+\/[^/]+)\/(issues|pull)\/(\d+)/);
+  return github ? github[1] + (github[2] === 'pull' ? ' PR #' : ' Issue #') + github[3] : url.host + url.pathname.replace(/\/$/, '') + url.search;
+}
+
 function setQuestionOpen(node, item, opened, remember = true) {
   const toggle = node.querySelector('.question-toggle');
   toggle.setAttribute('aria-expanded', String(opened));
   node.querySelector('.question-detail').hidden = !opened;
-  node.querySelector('.question-preview').hidden = opened;
   node.classList.toggle('expanded', opened);
   if (opened) {
     if (remember) {
@@ -400,20 +533,32 @@ function card(item) {
     meta.append(el('span', areas[item.area] || areas.unsorted));
     if (item.repo) meta.append(el('span', item.repo));
     if (item.status === 'doing') meta.append(el('span', 'やってる'));
-    const preview = el('span', questionText(item), 'question-preview');
+    const layout = questionLayout(questionText(item));
+    const head = el('div', null, 'question-head');
+    const preview = el('p', null, 'question-text' + (layout.plain ? ' plain' : ''));
+    preview.id = 'question-text-' + item.id;
+    if (layout.label) preview.append(el('span', layout.label, 'question-label'), ' ');
+    preview.append(layout.title);
+    toggle.setAttribute('aria-labelledby', preview.id);
     const hint = el('span', '全文を表示', 'full-hint');
-    hint.hidden = true;
-    const caption = el('span', null, 'question-caption');
-    caption.append(el('span', item.title, 'question-title'), hint);
-    toggle.append(meta, preview, caption, icon('arrow'));
-    toggle.addEventListener('click', () => setQuestionOpen(node, item, toggle.getAttribute('aria-expanded') !== 'true'));
-    detail.append(el('p', questionText(item), 'question-full'),
-      el('p', item.ask.number == null ? '端末で回答してください。' : '端末で質問 ' + item.ask.number + ' に回答してください。', 'wake'),
-      itemMeta(item, false));
+    const caption = el('p', null, 'question-caption');
+    caption.append(el('span', '項目: ' + item.title, 'question-title'), hint);
+    toggle.append(icon('arrow'));
+    const flip = () => setQuestionOpen(node, item, toggle.getAttribute('aria-expanded') !== 'true');
+    toggle.addEventListener('click', event => { event.stopPropagation(); flip(); });
+    head.addEventListener('click', () => { if (!window.getSelection()?.toString()) flip(); });
+    head.append(meta, preview, caption, toggle);
+    detail.append(...questionDetail(layout));
+    node.dataset.continued = detail.children.length ? 'true' : '';
+    const metadata = itemMeta(item, false);
+    for (const anchor of metadata.querySelectorAll('a')) {
+      anchor.textContent = destination(anchor);
+    }
+    if (metadata.children.length) detail.append(metadata);
     const controls = el('div', null, 'question-actions');
     controls.append(edit, actions(item));
     detail.append(controls);
-    node.append(toggle, detail);
+    node.append(head, detail);
     setQuestionOpen(node, item, expandedQuestions.has(item.id), false);
   } else {
     const title = el('button', item.title, 'title');
@@ -584,7 +729,7 @@ function render() {
   let unknown = 0;
   for (const item of items) {
     if (area !== 'all' && item.area !== area) continue;
-    if (query && ![item.ask?.question, item.title, item.summary, item.repo, item.url, ...(item.watch || [])]
+    if (query && ![item.ask_full, item.ask?.question, item.title, item.summary, item.repo, item.url, ...(item.watch || [])]
       .some(text => text && String(text).toLocaleLowerCase().includes(query))) continue;
     if (item.ask_unknown) unknown++;
     const key = inAsks(item) ? 'asks' : closed.includes(item.status) || item.status === 'snoozed' || item.kind === 'task' ? item.status : item.kind;
@@ -623,7 +768,7 @@ function render() {
     if (row?.querySelector('.card-more')) toggleMenu(row.querySelector('.card-more'), row.querySelector('.menu'));
   }
   restorePosition(position);
-  for (const preview of $('board').querySelectorAll('.question-preview')) previewObserver.observe(preview);
+  for (const preview of $('board').querySelectorAll('.question-text')) previewObserver.observe(preview);
   window.scrollTo(x, y);
   measurePreviews();
 }

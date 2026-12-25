@@ -67,6 +67,7 @@ module Yarukoto
           'question' => question[0], 'lead' => question[1],
           'number' => here ? numbers[data['id']] : nil
         })
+        row['ask_full'] = Yarukoto.open_question_full(data, body, question) if question
         unknown = Yarukoto.open_question_unknown(data, known, local)
         row['ask_unknown'] = unknown if unknown
         row
