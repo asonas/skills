@@ -503,6 +503,14 @@ module Yarukoto
     record_note(id, text, from)
   end
 
+  def append_note(body, text, from)
+    body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless body.include?(NOTES_HEADING)
+    stamp = Time.now.strftime('%Y-%m-%d %H:%M')
+    lines = (from == 'talk' ? Talk.note_text(text) : text.strip).lines.map(&:chomp)
+    entry = "- #{stamp} #{from}: #{lines.first}\n" + lines.drop(1).map { |l| "  #{l}\n" }.join
+    "#{body.chomp}\n#{entry}"
+  end
+
   def record_note(id, text, from, waking: false, out: $stdout, notify_errors: false)
     data = nil
     locked do
@@ -513,12 +521,8 @@ module Yarukoto
         data['status'] = 'todo'
       end
       check_parent_handles(id, data) if from == 'oyakata'
-      body = "#{body.chomp}\n\n#{NOTES_HEADING}\n" unless body.include?(NOTES_HEADING)
-      stamp = Time.now.strftime('%Y-%m-%d %H:%M')
-      lines = (from == 'talk' ? Talk.note_text(text) : text.strip).lines.map(&:chomp)
-      entry = "- #{stamp} #{from}: #{lines.first}\n" + lines.drop(1).map { |l| "  #{l}\n" }.join
       data['updated'] = now
-      write(id, data, "#{body.chomp}\n#{entry}")
+      write(id, data, append_note(body, text, from))
     end
     out&.puts "#{id}: noted"
     nudge('note', id, data.merge('from' => from), raise_errors: notify_errors)

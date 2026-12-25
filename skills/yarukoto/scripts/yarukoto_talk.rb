@@ -227,6 +227,11 @@ module Yarukoto
       end
     end
 
+    def latest_for(id)
+      records.flat_map { |r| Array(r['conclusions']).filter_map { |v| [r, v] if (v['item'] || r['item']) == id } }
+        .max_by { |_, v| timestamp(v['confirmed_at']) }
+    end
+
     def result_or_use(command, argv)
       permission = nil
       rest = OptionParser.new { |o| o.on('--permit PERMIT') { |v| permission = v } }.parse(argv)
@@ -234,7 +239,7 @@ module Yarukoto
       raise Error, 'result does not take --permit' if command == 'result' && permission
       id = rest.first
       locked do
-        t, c = records.flat_map { |r| Array(r['conclusions']).filter_map { |v| [r, v] if (v['item'] || r['item']) == id } }.max_by { |_, v| timestamp(v['confirmed_at']) }
+        t, c = latest_for(id)
         raise Error, "no conclusion confirmed on this machine for #{id}; a talk entry on the item alone authorizes nothing" unless c
         if command == 'use'
           raise Error, 'only the parent terminal may use a permit' if ENV['YARUKOTO_TALK'] || !Yarukoto.in_parent_terminal?
@@ -556,12 +561,16 @@ module Yarukoto
       message
     end
 
-    def write_answer(c)
-      pane = ENV.delete('YARUKOTO_TALK')
+    def answer_text(c)
       text = lines(c.merge('text' => note_text(c['text'])))
       first, *rest = text.split("\n", -1)
       heading = c['id'] ? "#{first} ^#{c['id']}" : first
-      Yarukoto.record_note(c['item'], ([heading] + rest).join("\n"), 'talk', out: nil, notify_errors: true)
+      ([heading] + rest).join("\n")
+    end
+
+    def write_answer(c)
+      pane = ENV.delete('YARUKOTO_TALK')
+      Yarukoto.record_note(c['item'], answer_text(c), 'talk', out: nil, notify_errors: true)
     rescue StandardError => e
       locked do
         t = current_for(pane)
