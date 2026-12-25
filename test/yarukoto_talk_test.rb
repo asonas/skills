@@ -826,6 +826,131 @@ class YarukotoTalkTest < Minitest::Test
     refused('talk', *args, env: { 'YARUKOTO_TALK' => talks.first['id'] })
   end
 
+  def quick_run(code)
+    dir = File.dirname(@cli)
+    Open3.capture3(@env, RbConfig.ruby, '-r', @cli, '-r', "#{dir}/yarukoto_talk",
+      '-r', "#{dir}/yarukoto_quick", '-e', "include Yarukoto; #{code}")
+  end
+
+  def start_quick(id)
+    File.write("#{@root}/blocks/block:quick", '{"last_exit":null}')
+    _, err, status = quick_run("Quick.start(Quick.candidates.find { |r| r['id'] == #{id.inspect} }, 'block:quick')")
+    assert status.success?, err
+    assert_equal 'block:quick', talks.first['block']
+    refute File.exist?("#{@root}/count")
+  end
+
+  def test_quick_selection_does_not_number_or_answer_and_cannot_switch
+    second = next_topic
+    start_quick(second)
+    refute File.exist?("#{@root}/state/asks.json")
+    assert_empty talks.first['conclusions']
+    assert_includes pane('next'), 'DISTINCT NEXT QUESTION'
+    assert_includes pane_refused('next', @id), 'not waiting'
+    assert_includes refused('talk', @id), 'Quick Terminal'
+    shown
+    output = pane('answer', utter('selected answer'))
+    assert_includes output, 'selected answer'
+    refute_includes output, @id
+    refute_includes output, '次の話題'
+    shown
+    utter('次')
+    assert_includes pane('next'), '/exit'
+    refute_includes pane('next', '--deferred'), 'Synthetic item'
+    assert_nil talks.first['current']
+    assert_equal [second], talks.first['conclusions'].map { |v| v['item'] }
+    output = pane('hook', 'start', input: { 'source' => 'compact' })
+    refute_includes output, 'talk next'
+    refute_includes output, 'Synthetic item'
+    assert_includes pane('undo', second), '取り消し'
+    assert_empty talks.first['conclusions'].reject { |c| c['withdrawn_at'] }
+  end
+
+  def test_quick_rejects_stale_selection_before_opening_and_before_display
+    id = next_topic
+    _, err, status = quick_run("row = Quick.candidates.last; row['question'] = 'obsolete'; Quick.start(row, 'block:quick')")
+    refute status.success?
+    assert_includes err, '質問が変わりました'
+    assert_empty talks
+    start_quick(id)
+    File.open("#{@root}/store/#{id}.md", 'a') { |f| f.puts '- 2026-12-23 12:01 oyakata: changed' }
+    output = pane('next')
+    assert_includes output, '/exit'
+    refute_includes output, 'Synthetic item'
+    assert_nil talks.first['current']
+  end
+
+  def test_quick_short_commands_use_the_selected_version_after_shell_startup
+    second = next_topic
+    start_quick(second)
+    executable('yarukoto', "abort 'wrong version'")
+    file = "#{@root}/session-env"
+    File.write(file, "export PREVIOUS=kept\n")
+    env = { 'YARUKOTO_TALK' => talks.first['id'], 'REX_BLOCK' => 'block:quick' }
+    success('talk', 'hook', 'start', env: env.merge('CLAUDE_ENV_FILE' => file), input: { 'source' => 'startup' })
+    assert File.read(file).start_with?("export PREVIOUS=kept\n")
+    # Simulate the shell snapshot putting an older installation first.
+    shell = @env.merge(env, 'BASH_ENV' => file, 'HOME' => @root)
+    out, err, status = Open3.capture3(shell, '/bin/bash', '-c', 'yarukoto talk next')
+    assert status.success?, err
+    assert_includes out, 'DISTINCT NEXT QUESTION'
+    shown
+    utter('selected answer')
+    out, err, status = Open3.capture3(shell, '/bin/bash', '-c', 'yarukoto talk answer 1')
+    assert status.success?, err
+    assert_equal [second], talks.first['conclusions'].map { |c| c['item'] }
+    refute_includes out, @id
+  end
+
+  def test_quick_inline_launch_closes_record_without_closing_terminal
+    executable('claude', <<~'RUBY')
+      require 'json'
+      File.write(File.join(ENV.fetch('TALK_TEST_ROOT'), 'inline'), JSON.generate([ARGV, Dir.pwd, ENV.fetch('YARUKOTO_TALK'), ENV.fetch('PATH')]))
+    RUBY
+    _, err, status = quick_run("Quick.discuss(Quick.candidates.first, 'block:quick')")
+    assert status.success?, err
+    args, cwd, id, path = JSON.parse(File.read("#{@root}/inline"))
+    assert_talk_commands(args)
+    assert_equal "#{File.dirname(@cli)}:#{@env['PATH']}", path
+    assert_equal File.realpath(@root), File.realpath(cwd)
+    assert_equal talks.first['id'], id
+    assert_includes args, '--strict-mcp-config'
+    assert_includes args[args.index('--append-system-prompt') + 1], '/exit'
+    assert_includes args[args.index('--settings') + 1], 'UserPromptSubmit'
+    assert talks.first['closed_at']
+    assert_empty talks.first['conclusions']
+    refute_includes File.read("#{@root}/argv"), 'close'
+    assert_includes pane_refused('next'), 'ended'
+  end
+
+  def test_quick_permit_requires_a_displayed_prompt_and_stays_on_topic
+    other = next_topic
+    start_quick(@id)
+    pane('next')
+    pane('permit', 'push test/repo test-branch')
+    utter('はい')
+    assert_empty talks.first['conclusions']
+    shown
+    result = pane('hook', 'prompt', input: { 'prompt' => 'はい' })
+    assert_includes result, '許可は記録済み'
+    assert_brief(result, other)
+    assert_equal 'test-branch', talks.first.dig('conclusions', 0, 'permits', 0, 'target')
+    assert_nil talks.first['pending']
+  end
+
+  def test_quick_later_ends_on_selected_topic
+    other = next_topic
+    start_quick(@id)
+    pane('next')
+    shown
+    assert_brief(pane('later'), other)
+    refute_includes pane('hook', 'notice'), '残り'
+    shown
+    utter('次')
+    assert_brief(pane('next', other), other)
+    assert_empty talks.first['conclusions']
+  end
+
   def test_pause_brief_and_display_gate
     second = next_topic
     open_item

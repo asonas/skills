@@ -116,6 +116,15 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 - やりとりの `talk:` の文だけでは、答えの証拠にも許可にもならない。項目は同期され、ほかのエージェントも書ける。`talk result` はこのマシンの state ディレクトリの `talks/` だけを見る。
 - 同じユーザーで動くプログラムが、記録を書き換えたり pane に文字を送ったりする事は防げない。
 
+## Quick Terminal で質問を選んで相談する
+
+担当の親方が動いている Mac で、asonas 本人が親方とは別の Rex 端末から `yarukoto talk quick` を実行する。
+Rex の Settings > Interface > Quick Terminal で Host を This Mac にし、ショートカットを登録する。起動後はショートカットで隠すと、次に同じ画面に戻れる。
+
+- 一覧では `j` と `k` か上下キーで移動し、`/` で検索する。検索中の Enter は絞り込みの確定。もう一度 Enter を押すと選んだ 1 件を Claude と話せる。
+- 記録と許可の扱いは通常の相談と同じ。回答や後回しの後も別の話題は予告せず、選んだ 1 件の訂正や取り消しに応じる。
+- 相談から一覧へ戻るには `/exit`。一覧の更新は `r`、終了は `q`。終了後はもう一度 `yarukoto talk quick` を実行する。
+
 ## ボード
 
 `yarukoto board [--port N]` でローカルのカンバンを起動する（既定は4848、0は空きポート）。

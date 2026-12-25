@@ -1354,7 +1354,7 @@ module Yarukoto
     numbers
   end
 
-  def ask_rows(items, known)
+  def ask_rows(items, known, assign_numbers: true)
     require_relative 'yarukoto_talk'
     overview = Talk.overview
     open = items.filter_map do |id, data, body|
@@ -1371,8 +1371,8 @@ module Yarukoto
       [id, data, question, lead]
     end
     held = known ? [] : items.filter_map { |id, data, _| id if data['status'] == 'doing' }
-    numbers = ask_numbers(open.map(&:first), held)
-    open.map { |id, data, question, lead| { 'number' => numbers[id], 'id' => id, 'title' => data['title'], 'question' => question, 'lead' => lead } }.sort_by { |r| r['number'] }
+    numbers = assign_numbers ? ask_numbers(open.map(&:first), held) : read_ask_numbers.last
+    open.map { |id, data, question, lead| { 'number' => numbers[id], 'id' => id, 'title' => data['title'], 'question' => question, 'lead' => lead } }.sort_by { |r| r['number'] || Float::INFINITY }
   end
 
   def asks(argv)
@@ -1407,6 +1407,7 @@ module Yarukoto
       yarukoto ls [--kind K] [--area a1,a2] [--status s1,s2] [--all] [--json]
       yarukoto show <id>
       yarukoto talk [id|number|#number]
+      yarukoto talk quick                 pick one question and discuss it in this Rex terminal
       yarukoto talk next [number|id] [--deferred]
       yarukoto talk answer <utterance>... [--item id]
       yarukoto talk permit "OP OWNER/REPO TARGET"... [--with n,n]
