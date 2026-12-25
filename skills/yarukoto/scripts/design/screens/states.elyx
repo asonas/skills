@@ -26,7 +26,7 @@ states = frame {
     leftCol = frame {
       width: 596px,
       layout: {stack: {direction: .column, item-gap: 24px}},
-      children: [zero, keyboard, open, error],
+      children: [zero, keyboard, open, shortOpen, longOpen, error],
 
       zero = frame {
         width: 100%,
@@ -75,7 +75,13 @@ states = frame {
           border[0].color: t.color.focus,
           border[0].position: .outside,
           border[0].sides: .nil,
-          border[0].width: 3px
+          border[0].width: 3px,
+
+          caption {
+            hint {
+              display: .visible
+            }
+          }
         }
 
         hint = text : ui.small {
@@ -95,13 +101,132 @@ states = frame {
         detail = frame : ui.expanded {}
       }
 
+      shortOpen = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, detail],
+
+        title = text : ui.strong {
+          contents: "04    リードの短い質問を開いたとき"
+        }
+
+        detail = frame : ui.expanded {
+          decision {
+            display: .none
+          }
+
+          continuation {
+            display: .none
+          }
+
+          itemActions {
+            links {
+              repo {
+                display: .none
+              }
+
+              issue {
+                contents: "example/billing PR #34"
+              }
+            }
+
+            actions {
+              start {
+                contents: "完了"
+              }
+
+              status {
+                label {
+                  contents: "状態   やってる"
+                }
+              }
+            }
+          }
+
+          metaLine {
+            number {
+              contents: "質問 5"
+            }
+
+            repo {
+              contents: "仕事   ·   example/billing   ·   やってる"
+            }
+          }
+
+          query {
+            contents: "branch add-owner-name を push してよいか"
+          }
+
+          caption {
+            task {
+              contents: "項目: 請求書の PDF に担当者名を出す"
+            }
+          }
+        }
+      }
+
+      longOpen = frame {
+        width: 100%,
+        layout: {stack: {direction: .column, item-gap: 12px}},
+        children: [title, detail],
+
+        title = text : ui.strong {
+          contents: "05    見出しで分けられない長い質問を開いたとき"
+        }
+
+        detail = frame : ui.expanded {
+          query {
+            width: 92%,
+            contents: "バックアップの保存先を /Users/example/Library/Application Support/com.example.recorder.backup/configuration-snapshot-0123456789abcdef.json から移してよいかを確かめたい。今の場所はアプリを消すと一緒に消える。移した後の場所は ~/Backups/example で、古い 14 件も同じ場所へ写す。写し終わるまで元のファイルは消さない。",
+            font-style: "W4",
+            line-height: 1.6
+          }
+
+          itemActions {
+            links {
+              issue {
+                display: .none
+              }
+
+              repo {
+                contents: "github.com/example/config"
+              }
+            }
+          }
+
+          decision {
+            display: .none
+          }
+
+          continuation {
+            display: .none
+          }
+
+          metaLine {
+            number {
+              contents: "質問 1"
+            }
+
+            repo {
+              contents: "個人   ·   example/config"
+            }
+          }
+
+          caption {
+            task {
+              contents: "項目: 設定ファイルを自動で保存する"
+            }
+          }
+        }
+      }
+
       error = frame {
         width: 100%,
         layout: {stack: {direction: .column, item-gap: 12px}},
         children: [title, panel],
 
         title = text : ui.strong {
-          contents: "04    読み込みに失敗したとき"
+          contents: "06    読み込みに失敗したとき"
         }
 
         panel = frame {
@@ -148,7 +273,7 @@ states = frame {
         children: [title, panel],
 
         title = text : ui.strong {
-          contents: "05    欄が空のとき"
+          contents: "07    欄が空のとき"
         }
 
         panel = frame {
@@ -184,7 +309,7 @@ states = frame {
         children: [title, panel],
 
         title = text : ui.strong {
-          contents: "06    検索に一致しないとき"
+          contents: "08    検索に一致しないとき"
         }
 
         panel = frame {
@@ -223,7 +348,7 @@ states = frame {
         children: [title, a, b],
 
         title = text : ui.strong {
-          contents: "07    期限超過・今日"
+          contents: "09    期限超過・今日"
         }
 
         a = frame : ui.task {
@@ -241,7 +366,7 @@ states = frame {
         children: [title, panel, hint],
 
         title = text : ui.strong {
-          contents: "08    やる → やってる に移動中"
+          contents: "10    やる → やってる に移動中"
         }
 
         panel = frame {

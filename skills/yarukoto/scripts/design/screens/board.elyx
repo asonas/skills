@@ -24,11 +24,11 @@ export medium = frame {
     height: 80px,
     layout: {stack: {justify-content: .space-between, align-items: .center}},
     padding: [0px, 24px],
-    children: [medium.brand, filters, medium.finished, medium.find, medium.add],
+    children: [brand, filters, finished, find, add],
 
     filters = frame {
       layout: {stack: {align-items: .center, item-gap: 6px}},
-      children: [medium.all, work, medium.mine, medium.other],
+      children: [all, work, mine, other],
 
       work = frame {
         width: 54px,
@@ -63,8 +63,14 @@ export medium = frame {
       heading = frame : ui.inbox {}
 
       a = frame : ui.question {
-        task {
-          contents: "録音の一覧を日付ごとにまとめる    ·    選択肢 3 件"
+        caption {
+          task {
+            contents: "項目: 録音の一覧を日付ごとにまとめる"
+          }
+
+          hint {
+            display: .visible
+          }
         }
       }
 
@@ -80,11 +86,13 @@ export medium = frame {
         }
 
         query {
-          contents: "branch add-ownerName を push してよいか"
+          contents: "branch add-owner-name を push してよいか"
         }
 
-        task {
-          contents: "請求書の PDF に担当者名を出す"
+        caption {
+          task {
+            contents: "項目: 請求書の PDF に担当者名を出す"
+          }
         }
       }
 
@@ -103,8 +111,14 @@ export medium = frame {
           contents: "バックアップの保存先はどちらにしますか？"
         }
 
-        task {
-          contents: "設定ファイルを自動で保存する    ·    選択肢 2 件"
+        caption {
+          task {
+            contents: "項目: 設定ファイルを自動で保存する"
+          }
+
+          hint {
+            display: .visible
+          }
         }
       }
 
@@ -123,8 +137,10 @@ export medium = frame {
           contents: "公開前のページも検索対象に含めますか？"
         }
 
-        task {
-          contents: "社内ドキュメントの検索を改善する"
+        caption {
+          task {
+            contents: "項目: 社内ドキュメントの検索を改善する"
+          }
         }
       }
 
@@ -143,8 +159,10 @@ export medium = frame {
           contents: "録音の形式は m4a のままでよいですか？"
         }
 
-        task {
-          contents: "音声ファイルの書き出しに対応する"
+        caption {
+          task {
+            contents: "項目: 音声ファイルの書き出しに対応する"
+          }
         }
       }
 
@@ -163,8 +181,14 @@ export medium = frame {
           contents: "端数は切り捨てと四捨五入のどちらにしますか？"
         }
 
-        task {
-          contents: "消費税の計算方法を統一する    ·    選択肢 2 件"
+        caption {
+          task {
+            contents: "項目: 消費税の計算方法を統一する"
+          }
+
+          hint {
+            display: .visible
+          }
         }
       }
 
@@ -183,8 +207,10 @@ export medium = frame {
           contents: "重複するメモは新しい方だけ残してよいですか？"
         }
 
-        task {
-          contents: "メモのインポート処理を見直す"
+        caption {
+          task {
+            contents: "項目: メモのインポート処理を見直す"
+          }
         }
       }
     }
@@ -572,10 +598,10 @@ export medium = frame {
     fill[0].color: .white,
 
     label {
+      fill[0].color: t.color.ink,
       contents: "個人",
       font-size: 14,
-      font-style: "W4",
-      fill[0].color: t.color.ink
+      font-style: "W4"
     }
   }
 
@@ -586,10 +612,10 @@ export medium = frame {
     fill[0].color: .white,
 
     label {
+      fill[0].color: t.color.ink,
       contents: "未分類",
       font-size: 14,
-      font-style: "W4",
-      fill[0].color: t.color.ink
+      font-style: "W4"
     }
   }
 
@@ -693,6 +719,9 @@ mobile = frame : medium {
   top: 0px,
   width: 390px,
   height: 844px,
+  layout.stack.align-items: .center,
+  layout.stack.direction: .column,
+  layout.stack.item-gap: t.space.lg,
 
   rightLane {
     left: 12px,
@@ -713,91 +742,118 @@ mobile = frame : medium {
     inbox {
       overrides: [insert(opened, after = medium.leftLane.inbox.heading)],
 
+      heading {
+        glyph {
+          left: 16px,
+          top: 12px,
+          ignore-stack: .true
+        }
+
+        count {
+          left: 200px,
+          top: 12px,
+          ignore-stack: .true
+        }
+
+        label {
+          left: 52px,
+          top: 12px,
+          ignore-stack: .true,
+          font-size: 17
+        }
+
+        width: 100%,
+
+        note {
+          width: 100%,
+          ignore-stack: .nil
+        }
+
+        height: .auto,
+        layout.stack.direction: .column,
+        layout.stack.item-gap: 2px,
+        padding-top: 44px,
+        padding-left: t.space.lg,
+        padding-bottom: t.space.md,
+        padding-right: t.space.lg
+      }
+
       g {
         width: 100%,
-        padding-top: 16px,
-        padding-left: 16px,
-        padding-bottom: 16px,
-        padding-right: 16px,
 
         query {
           font-size: 16
         }
+
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px
       }
 
       f {
         width: 100%,
-        padding-top: 16px,
-        padding-left: 16px,
-        padding-bottom: 16px,
-        padding-right: 16px,
 
         query {
           font-size: 16
         }
+
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px
       }
 
       e {
         width: 100%,
-        padding-top: 16px,
-        padding-left: 16px,
-        padding-bottom: 16px,
-        padding-right: 16px,
 
         query {
           font-size: 16
         }
+
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px
       }
 
       d {
         width: 100%,
-        padding-top: 16px,
-        padding-left: 16px,
-        padding-bottom: 16px,
-        padding-right: 16px,
 
         query {
           font-size: 16
         }
+
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px
       }
 
       c {
         width: 100%,
-        padding-top: 16px,
-        padding-left: 16px,
-        padding-bottom: 16px,
-        padding-right: 16px,
 
         query {
           font-size: 16
         }
+
+        padding-top: 16px,
+        padding-left: 16px,
+        padding-bottom: 16px,
+        padding-right: 16px
       }
 
       b {
         width: 100%,
-        padding-top: 16px,
-        padding-left: 16px,
-        padding-bottom: 16px,
-        padding-right: 16px,
 
         query {
           font-size: 16
         }
-      }
 
-      heading {
-        width: 100%,
-        height: 56px,
+        padding-top: 16px,
         padding-left: 16px,
-        padding-right: 16px,
-
-        note {
-          display: .none
-        }
-
-        label {
-          font-size: 17
-        }
+        padding-bottom: 16px,
+        padding-right: 16px
       }
 
       a {
@@ -808,10 +864,6 @@ mobile = frame : medium {
 
   bar {
     overrides: [insert(more, after = medium.add)],
-    width: 390px,
-    height: 116px,
-    padding-left: 16px,
-    padding-right: 16px,
 
     find {
       border[0].color: t.color.surface,
@@ -859,13 +911,20 @@ mobile = frame : medium {
       }
     }
 
+    width: 390px,
+    height: 116px,
+
     finished {
       display: .none
     }
+
+    padding-left: 16px,
+    padding-right: 16px
   }
 
   headerBg {
-    height: 116px
+    height: 116px,
+    ignore-stack: .true
   }
 
   more = frame {
@@ -887,17 +946,51 @@ mobile = frame : medium {
 
   opened = frame : ui.expanded {
     width: 100%,
-    corner-radius: 0px,
     padding-top: 16px,
     padding-left: 16px,
     padding-bottom: 16px,
     padding-right: 16px,
-    border[0].color: t.color.line,
-    border[0].sides: .bottom,
-    border[0].width: 1,
 
     query {
       font-size: 16
     }
+  }
+}
+
+mediumOpen = frame : medium {
+  left: 0px,
+  top: 1220px,
+
+  leftLane {
+    inbox {
+      overrides: [insert(opened, after = medium.leftLane.inbox.heading)],
+
+      a {
+        display: .none
+      }
+    }
+  }
+
+  opened = frame : ui.expanded {
+    width: 100%
+  }
+}
+
+wideOpen = frame : wide {
+  left: 1440px,
+  top: 1220px,
+
+  leftLane {
+    inbox {
+      overrides: [insert(opened, after = medium.leftLane.inbox.heading)],
+
+      a {
+        display: .none
+      }
+    }
+  }
+
+  opened = frame : ui.expanded {
+    width: 100%
   }
 }

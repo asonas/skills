@@ -209,7 +209,7 @@ export question = frame {
   fill: t.color.surface,
   border: {color: t.color.line, sides: .bottom},
   padding: [t.space.lg, t.space.xl],
-  children: [metaLine, query, task, chev],
+  children: [metaLine, query, caption, chev],
 
   metaLine = frame {
     layout: {stack: {align-items: .center, item-gap: t.space.md}},
@@ -232,9 +232,20 @@ export question = frame {
     font-size: t.size.query
   }
 
-  task = text : small {
-    width: 92%,
-    contents: "録音の一覧を日付ごとにまとめる"
+  caption = frame {
+    width: 100%,
+    layout: {stack: {justify-content: .space-between, item-gap: t.space.sm}},
+    children: [task, hint],
+
+    task = text : small {
+      contents: "項目: 録音の一覧を日付ごとにまとめる"
+    }
+
+    hint = text : small {
+      display: .none,
+      contents: "全文を表示",
+      fill[0].color: t.color.accentText
+    }
   }
 
   chev = asset {
@@ -430,116 +441,214 @@ export scheduled = frame : task {
   }
 }
 
-export expanded = frame {
+export option = frame {
+  left: 800px,
+  top: 1600px,
+  width: 596px,
+  layout: {stack: {}},
+  children: [mark, content],
+
+  mark = text : body {
+    width: t.space.xxl,
+    contents: "A:",
+    fill[0].color: t.color.accentText
+  }
+
+  content = text : body {
+    width: 100%,
+    contents: "全部開いておく。",
+    line-height: 1.6
+  }
+}
+
+export part = frame {
+  left: 800px,
+  top: 1760px,
+  width: 596px,
+  layout: {stack: {direction: .column, item-gap: 2px}},
+  children: [label, content],
+
+  label = text : small {
+    contents: "背景:"
+  }
+
+  content = text : body {
+    width: 100%,
+    contents: "録音の一覧が 400 件を超えた。",
+    line-height: 1.6
+  }
+}
+
+export expanded = frame : question {
   left: 800px,
   top: 530px,
-  width: 596px,
-  layout: {stack: {direction: .column, item-gap: 14px}},
-  fill: t.color.surface,
-  border: {color: t.color.focus, width: 2px},
-  corner-radius: t.radius.card,
-  padding: [20px, 24px],
-  children: [metaLine, query, taskTitle, answers, reason, hint, actions, chev],
+  overrides: [
+    insert(decision, after = question.caption),
+    insert(continuation, after = decision),
+    insert(itemActions, after = continuation)
+  ],
 
-  metaLine = frame {
-    layout: {stack: {align-items: .center, item-gap: 12px}},
-    children: [number, repo],
-
-    number = text : small {
-      contents: "質問 3",
-      font-style: "W6",
-      fill[0].color: t.color.accentText
-    }
-
-    repo = text : small {
-      contents: "個人   ·   example/recorder"
+  caption {
+    hint {
+      display: .none
     }
   }
 
-  query = text : strong {
-    width: 94%,
-    contents: "古い録音を月ごとに畳んでよいか決めてほしい。",
-    font-size: t.size.query
-  }
-
-  taskTitle = text : small {
-    width: 100%,
-    contents: "録音の一覧を日付ごとにまとめる"
-  }
-
-  answers = frame {
-    width: 100%,
-    layout: {stack: {direction: .column, item-gap: 10px}},
-    fill: t.color.page,
-    corner-radius: t.radius.control,
-    padding: t.space.lg,
-    children: [a, b, c],
-
-    a = text : body {
-      width: 100%,
-      contents: "A　3 か月より前を畳む",
-      subrange[0].fill[0].color: t.color.accentText,
-      subrange[0].font-style: "W6",
-      subrange[0].range: [0, 1]
-    }
-
-    b = text : body {
-      width: 100%,
-      contents: "B　全部開いておく",
-      subrange[0].fill[0].color: t.color.accentText,
-      subrange[0].font-style: "W6",
-      subrange[0].range: [0, 1]
-    }
-
-    c = text : body {
-      width: 100%,
-      contents: "C　件数が 50 を超えた時だけ畳む",
-      subrange[0].fill[0].color: t.color.accentText,
-      subrange[0].font-style: "W6",
-      subrange[0].range: [0, 1]
-    }
-  }
-
-  reason = text : body {
-    width: 100%,
-    contents: "推奨は A。最近の録音を探す時に、縦に長くならないため。",
-    subrange[0].fill[0].color: t.color.accentText,
-    subrange[0].font-style: "W6",
-    subrange[0].range: [0, 5]
-  }
-
-  hint = text : small {
-    width: 100%,
-    contents: "端末で質問 3 に回答してください。"
-  }
-
-  actions = frame {
-    width: 100%,
-    layout: {stack: {align-items: .center, item-gap: 10px}},
-    children: [copyNumber, edit],
-
-    copyNumber = frame : primary {
-      label {
-        contents: "質問番号をコピー",
-        font-size: 14
-      }
-    }
-
-    edit = frame : secondary {
-      label {
-        contents: "項目を編集",
-        font-size: 14
-      }
-    }
-  }
-
-  chev = asset {
-    top: 20px,
-    right: 18px,
-    width: 20px,
-    height: 20px,
-    ignore-stack: .true,
-    fill: t.color.accent,
+  chev {
     contents: down
+  }
+
+  decision = frame {
+    width: 100%,
+    max-width: 600px,
+    layout: {stack: {direction: .column, item-gap: 10px}},
+    padding-top: 11px,
+    children: [a, b, c, recommendation],
+
+    a = frame : option {
+      width: 100%,
+
+      content {
+        subrange[0].range: [0, 2],
+        subrange[0].fill[0].color: t.color.accentText,
+        subrange[0].font-size: t.size.caption,
+        subrange[0].font-style: "W6",
+        contents: "推奨　3 か月より前の録音を、月ごとに畳む。開けば今までどおり並ぶ。"
+      }
+    }
+
+    b = frame : option {
+      width: 100%,
+
+      mark {
+        contents: "B:"
+      }
+
+      content {
+        contents: "全部開いておく。"
+      }
+    }
+
+    c = frame : option {
+      width: 100%,
+
+      mark {
+        contents: "C:"
+      }
+
+      content {
+        contents: "件数が 50 を超えた月だけ畳む。月によって見え方が変わる。"
+      }
+    }
+
+    recommendation = frame : part {
+      width: 100%,
+      padding-top: 6px,
+
+      label {
+        contents: "推奨:"
+      }
+
+      content {
+        contents: "A。最近の録音を探す時に、縦に長くならないため。"
+      }
+    }
+  }
+
+  continuation = frame {
+    width: 100%,
+    max-width: 600px,
+    layout: {stack: {direction: .column, item-gap: t.space.lg}},
+    padding-top: 19px,
+    children: [background, answered, unanswered],
+
+    background = frame : part {
+      width: 100%,
+
+      content {
+        contents: "録音の一覧が 400 件を超え、開くたびに一番下まで伸びる。一覧を日付ごとにまとめる作業の途中で、古い月の見せ方だけが決まっていない。普段の録音と再生には影響しない。"
+      }
+    }
+
+    answered = frame : part {
+      width: 100%,
+
+      label {
+        contents: "答えると:"
+      }
+
+      content {
+        contents: "選ばれた見せ方で実装し、画面の写真を添えて確かめてもらう。"
+      }
+    }
+
+    unanswered = frame : part {
+      width: 100%,
+
+      label {
+        contents: "答えなければ:"
+      }
+
+      content {
+        contents: "今の一覧のまま、日付の見出しだけを足して終える。"
+      }
+    }
+  }
+
+  itemActions = frame {
+    width: 100%,
+    layout: {stack: {direction: .column, item-gap: t.space.xs}},
+    padding-top: 15px,
+    children: [links, actions],
+
+    links = frame {
+      width: 100%,
+      layout: {stack: {item-gap: t.space.lg, wrap: .true}},
+      children: [repo, issue],
+
+      repo = text : small {
+        contents: "github.com/example/recorder",
+        underline: .single,
+        fill[0].color: t.color.accentText
+      }
+
+      issue = text : small {
+        contents: "example/recorder Issue #12",
+        underline: .single,
+        fill[0].color: t.color.accentText
+      }
+    }
+
+    actions = frame {
+      height: t.space.touch,
+      layout: {stack: {align-items: .center, item-gap: 20px}},
+      children: [edit, start, status],
+
+      edit = text : small {
+        contents: "項目を編集",
+        fill[0].color: t.color.accentText
+      }
+
+      start = text : small {
+        contents: "開始",
+        fill[0].color: t.color.accentText
+      }
+
+      status = frame {
+        layout: {stack: {align-items: .center, item-gap: t.space.xs}},
+        children: [label, glyph],
+
+        label = text : small {
+          contents: "状態   待ち"
+        }
+
+        glyph = asset {
+          width: t.space.md,
+          height: t.space.md,
+          fill: t.color.secondary,
+          contents: down
+        }
+      }
+    }
   }
 }
