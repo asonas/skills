@@ -86,7 +86,9 @@ plutil -lint ~/Library/LaunchAgents/as.asonas.oyakata-patrol.plist && launchctl 
 launchctl print gui/$(id -u)/as.asonas.oyakata-patrol
 ```
 
-登録後は `/loop` を止めても、親方の Claude と受信待ちは残す。親方が不在なら通知が残る。同じ受信箱が 30 分以上未読なら macOS に 1 度知らせる。親方の端末で `/asonas:oyakata` を呼び直すと再開できる。エラーは `~/Library/Logs/oyakata-patrol.log`、前回の記録は `~/.local/state/yarukoto/patrol.json` に残る。一時停止は `launchctl bootout gui/$(id -u)/as.asonas.oyakata-patrol`。
+最後の `launchctl print` はサンドボックスの外で実行する。中では登録済みでも失敗する。
+
+登録したら `/loop` での巡回は止め、親方の Claude と受信待ちは残す。親方が不在なら通知が残る。同じ受信箱が 30 分以上未読なら macOS に 1 度知らせる。親方の端末で `/asonas:oyakata` を呼び直すと再開できる。エラーは `~/Library/Logs/oyakata-patrol.log`、前回の記録は `~/.local/state/yarukoto/patrol.json` に残る。一時停止は `launchctl bootout gui/$(id -u)/as.asonas.oyakata-patrol`。
 
 外部サービスの見回りは別の `watch` で定期実行する。登録、手動起動、停止には次のコマンドを使う。
 
