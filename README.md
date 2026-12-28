@@ -32,7 +32,7 @@ Three skills work together to turn to-do items into reviewed commits.
 asonas / Muse / any Rex pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
                                          \--one-line notice--> oyakata (parent session)
 launchd --yarukoto patrol, one-line notice--> oyakata
-oyakata --muse-task start--> task-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder
+oyakata --muse-task start--> task-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder (or the lead itself)
 task-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
@@ -45,6 +45,7 @@ task-lead --muse-task notify--> oyakata --> results written back to the item
 - Items belong to an area, `work` or `personal`, and each area has one `oyakata` on the machine that holds its repositories, registered with `yarukoto parent --claim --area`. Two parents of one area would pick up the same task before Sync shows the other's claim.
 - Callers do not pick the area. It comes from the repository owner listed in the vault's `yarukoto/yarukoto-config.md`; otherwise the item is `unsorted` and the personal parent, which runs on an always-on machine, sorts it.
 - `task-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
+- To have leads on one machine write the code themselves instead of starting Codex, put `{"coder": "claude"}` in `~/.config/muse-task/config.json` there. Without the file, or with `"codex"`, leads use the Codex coder. The setting applies to leads started afterwards; an unreadable file or unknown value stops `muse-task start`.
 - `yarukoto intake`, run hourly by `yarukoto watch`, proposes new requests for asonas from Jira, Slack and esa. A read-only Claude finds them, and the script drops links it did not really read and merges what an open item already covers. Because other people wrote the text, oyakata never accepts these without asking asonas.
 - `yarukoto flags` compares items with the leads that are really running, so a stalled or orphaned task does not depend on the parent's memory. `yarukoto asks` numbers the questions waiting for asonas and keeps each number until it is answered. The board shows the same questions in their own lane and only reads the numbers.
 - asonas may talk to a lead directly in its terminal. The lead runs `muse-task take`, and the parent can neither message nor close it until `muse-task release`. Leads record what they are doing with `muse-task report`.

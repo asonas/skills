@@ -51,6 +51,9 @@ EOF
 chmod +x "$tmp/bin/rex" "$tmp/bin/ghq"
 
 export PATH="$tmp/bin:$PATH" MUSE_TASK_STATE="$tmp/state" FAKE_REX_LOG="$tmp/rex.log"
+# This machine's own settings must not change what is tested.
+export MUSE_TASK_CONFIG="$tmp/config.json"
+unset MUSE_TASK_CODER_MODEL MUSE_TASK_CODER_EFFORT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # An old wrapper must start the renamed skill, not a second copy of the lead.
@@ -126,6 +129,40 @@ long="$("$script" start "$tmp/repos/github.com/acme/jellyfin-viewer.example" "x"
 before="$(ls "$tmp/state" | wc -l)"
 if FAKE_REX_NEW_FAIL=1 "$script" start widget "x" 2> /dev/null; then fail "failed launch reported success"; fi
 [ "$(ls "$tmp/state" | wc -l)" = "$before" ] || fail "failed launch left a task behind"
+
+# The machine's config decides who writes the code; the lead reads it from the prompt.
+skill="$root/skills/task-lead/SKILL.md"
+prompt_with() {
+    printf '%s' "$1" > "$MUSE_TASK_CONFIG"
+    : > "$tmp/rex.log"
+    "$script" start widget "x" > /dev/null || fail "start with config: $1"
+    tr '\0' '\n' < "$tmp/rex.log"
+}
+expect_codex() {
+    printf '%s\n' "$1" | grep -qx 'Coder model: gpt-6.1-sol, effort low' || fail "$2: no Codex coder"
+    if printf '%s\n' "$1" | grep -q '^Coder: '; then fail "$2: lead told to write the code"; fi
+}
+expect_codex "$(printf '%s' "$launch" | tr '\0' '\n')" "no config"
+expect_codex "$(prompt_with '{}')" "no coder key"
+expect_codex "$(prompt_with '{"coder":"codex"}')" "coder codex"
+prompt="$(prompt_with '{"coder":"claude"}')"
+printf '%s\n' "$prompt" | grep -qx 'Coder: claude (you write, verify and commit the code yourself; do not start Codex)' \
+    || fail "coder claude: lead not told to write the code"
+if printf '%s\n' "$prompt" | grep -q '^Coder model:'; then fail "coder claude: Codex model still given"; fi
+for marker in 'Coder: claude' 'Coder model:'; do
+    grep -qF -- "- \`$marker\`" "$skill" || fail "SKILL.md does not explain: $marker"
+done
+before="$(ls "$tmp/state" | wc -l)"
+for broken in '{"coder":"cluade"}' '{"coder":null}' '{"coder"' '[]' ''; do
+    printf '%s' "$broken" > "$MUSE_TASK_CONFIG"
+    : > "$tmp/rex.log"
+    if "$script" start widget "x" > /dev/null 2> "$tmp/err"; then fail "started with broken config: $broken"; fi
+    grep -qF "$MUSE_TASK_CONFIG" "$tmp/err" || fail "error does not name the config: $broken"
+    [ ! -s "$tmp/rex.log" ] || fail "broken config still called Rex: $broken"
+    "$script" ls > /dev/null || fail "broken config stopped ls: $broken"
+done
+[ "$(ls "$tmp/state" | wc -l)" = "$before" ] || fail "broken config left a task behind"
+command rm "$MUSE_TASK_CONFIG"
 
 run_body='RUN-RESULT-BODY'
 out="$(FAKE_RESULT_BODY="$run_body" "$script" run widget "Run done")" \

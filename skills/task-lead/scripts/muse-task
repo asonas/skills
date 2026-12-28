@@ -10,6 +10,7 @@ SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE_DIR="${MUSE_TASK_STATE:-$HOME/.local/state/muse-task}"
 CODER_MODEL="${MUSE_TASK_CODER_MODEL:-gpt-6.1-sol}"
 CODER_EFFORT="${MUSE_TASK_CODER_EFFORT:-low}"
+CONFIG="${MUSE_TASK_CONFIG:-$HOME/.config/muse-task/config.json}"
 
 usage() {
     cat <<'USAGE'
@@ -37,6 +38,9 @@ Usage:
 
 <repo> is a path, or a name or owner/name known to ghq.
 --title sets the sidebar label (also accepted by run).
+Who writes the code is set per machine in ~/.config/muse-task/config.json
+(MUSE_TASK_CONFIG overrides the path): {"coder": "claude"} makes the lead write
+it itself without Codex. "codex", or no file, has the lead use a Codex coder.
 --needs names who has to act: "asonas: <what>" or "<person>: <what>".
 While a lead is taken, say and trust fail, close fails until its terminal has
 ended, and notify sends nothing.
@@ -65,6 +69,20 @@ task_dir() {
     printf '%s\n' "$d"
 }
 
+# A file rather than a variable, because callers outside Rex do not read the
+# shell's startup files. A broken setting stops the start: falling back to
+# Codex would hand code to it on a machine that opted out.
+coder() {
+    [ -e "$CONFIG" ] || { echo codex; return; }
+    local value
+    value="$(jq -er 'if type == "object" then (if has("coder") then .coder else "codex" end) else error("not an object") end' "$CONFIG" 2>/dev/null)" \
+        || die "cannot read coder from $CONFIG"
+    case "$value" in
+        codex|claude) echo "$value" ;;
+        *) die "coder in $CONFIG must be codex or claude: $value" ;;
+    esac
+}
+
 parse_title() {
     TITLE="" HAS_TITLE=0 ARGS=()
     while [ $# -gt 0 ]; do
@@ -83,8 +101,12 @@ cmd_start() {
     parse_title "$@"
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || { usage >&2; exit 2; }
-    local repo base name dir result prompt out stamp suffix attempt base_limit label parent code=3
+    local repo base name dir result prompt out stamp suffix attempt base_limit label parent code=3 coder coder_line
     repo="$(resolve_repo "$1")"
+    coder="$(coder)" || exit $?
+    coder_line="Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}"
+    [ "$coder" != claude ] \
+        || coder_line="Coder: claude (you write, verify and commit the code yourself; do not start Codex)"
     base="$(basename "$repo" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-\n' '-' | cut -c1-13)"
     mkdir -p "$STATE_DIR"
     stamp="$(date +%m%d%H%M%S)"
@@ -109,7 +131,7 @@ cmd_start() {
     prompt="Read ${SKILL_DIR}/SKILL.md and act as the lead it describes.
 Repository: ${repo}
 Result file: ${result}
-Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}
+${coder_line}
 Task:
 $2"
 
