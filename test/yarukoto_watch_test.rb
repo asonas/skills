@@ -21,6 +21,7 @@ class YarukotoWatchTest < Minitest::Test
     [@store, @state, @bin].each { |p| FileUtils.mkdir_p(p) }
     @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => @state, 'VAULT_HOST' => 'test',
              'YARUKOTO_NOW' => '2026-12-03T10:00:00+09:00', 'CLAUDECODE' => nil,
+             'YARUKOTO_RETRY_WAIT' => '0',
              'REX_BLOCK' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{@bin}:#{ENV.fetch('PATH')}",
              'YARUKOTO_CLAUDE' => File.join(@bin, 'claude'), 'FAKE_ROOT' => @root }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
@@ -34,7 +35,38 @@ class YarukotoWatchTest < Minitest::Test
       File.open(File.join(root, 'calls'), 'a') { |f| f.puts 'claude' }
       File.write(File.join(root, 'claude-args.json'), JSON.generate(ARGV))
       abort 'failed' if ENV['CLAUDE_FAIL']
+      script = File.join(root, 'claude-script.json')
+      if File.exist?(script)
+        count = File.join(root, 'claude-count')
+        turn = File.exist?(count) ? File.read(count).to_i : 0
+        File.write(count, turn + 1)
+        File.open(File.join(root, 'claude-prompts'), 'a') { |f| f.puts JSON.generate(ARGV[ARGV.index('-p') + 1]) }
+        turns = JSON.parse(File.read(script))
+        step = turns[[turn, turns.size - 1].min]
+        abort 'failed' if step['fail']
+        step['calls'].each_with_index do |(name, input, failed), i|
+          puts JSON.generate(type: 'assistant', message: {content: [{type: 'tool_use', id: "t#{i}", name: name, input: input}]})
+          result = {type: 'tool_result', tool_use_id: "t#{i}", content: '{}'}
+          result[:is_error] = true if failed
+          puts JSON.generate(type: 'user', message: {content: [result]})
+        end
+        puts JSON.generate(type: 'result', result: JSON.generate(step['rows']))
+        exit
+      end
       puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', content: 'data'}]}) unless ENV['NO_TOOL']
+      # Reads every watched URL, as a working run does.
+      targets = JSON.parse(ARGV[ARGV.index('-p') + 1][/^対象: (.*)$/, 1]).values.select { |t| t['kind'] }
+      reads = targets.flat_map do |t|
+        case t['kind']
+        when 'jira' then %w[Atlassian_MCP__getJiraIssue Atlassian_MCP__listJiraIssueComments].map { |n| [n, {cloudId: t['cloudId'], issueIdOrKey: t['key']}] }
+        when 'slack' then [['Slack__slack_read_thread', {channel_id: t['channel_id'], message_ts: t['message_ts']}]]
+        when 'esa' then %w[esa__esa_get_post esa__esa_get_post_comments].map { |n| [n, {teamName: t['team'], postNumber: t['number'].to_i}] }
+        end
+      end
+      (ENV['NO_TOOL'] ? [] : reads).each_with_index do |(name, input), i|
+        puts JSON.generate(type: 'assistant', message: {content: [{type: 'tool_use', id: "t#{i}", name: "mcp__claude_ai_#{name}", input: input}]})
+        puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', tool_use_id: "t#{i}", content: 'data'}]})
+      end
       puts JSON.generate(type: 'result', result: File.read(File.join(root, 'claude.json')))
     RUBY
     File.write(File.join(@store, 'yarukoto-config.md'), YAML.dump('oyakata_hosts' => { 'work' => 'test' }) + "---\n")
@@ -84,6 +116,51 @@ class YarukotoWatchTest < Minitest::Test
 
   def remote(rows)
     File.write(File.join(@root, 'claude.json'), JSON.generate(rows))
+  end
+
+  LOAD = ['ToolSearch', { query: 'select:x' }].freeze
+
+  def mail(query, failed: false)
+    ['mcp__claude_ai_Gmail__search_threads', { query: query }, failed]
+  end
+
+  def calendar(query)
+    ['mcp__claude_ai_Google_Calendar__search_events', { query: query }]
+  end
+
+  def slack_thread(channel_id, message_ts)
+    ['mcp__claude_ai_Slack__slack_read_thread', { channel_id: channel_id, message_ts: message_ts }]
+  end
+
+  def jira(tool, key = 'TEST-12', failed: false)
+    ["mcp__claude_ai_Atlassian_MCP__#{tool}", { cloudId: 'example.atlassian.net', issueIdOrKey: key }, failed]
+  end
+
+  def esa(tool, number = 1, team: 'example')
+    ["mcp__claude_ai_esa__#{tool}", { teamName: team, postNumber: number }]
+  end
+
+  # One answer per claude run; the last one repeats.
+  def claude_turns(*turns)
+    %w[claude-count claude-prompts calls].each { |name| FileUtils.rm_f(File.join(@root, name)) }
+    File.write(File.join(@root, 'claude-script.json'), JSON.generate(turns))
+  end
+
+  def turn(calls, rows)
+    { calls: calls, rows: rows }
+  end
+
+  def prompts
+    File.readlines(File.join(@root, 'claude-prompts')).map { |line| JSON.parse(line) }
+  end
+
+  def status(id)
+    Yarukoto.parse(text(id)).first['status']
+  end
+
+  def log
+    path = File.join(@state, 'watch.log')
+    File.exist?(path) ? File.read(path) : ''
   end
 
   def subscriptions
@@ -218,7 +295,8 @@ class YarukotoWatchTest < Minitest::Test
   def test_remote_wake_batches_read_only_conditions_and_records_reason
     id = sleeping('mail' => 'from:@mymc.clinic', 'note' => '健診の結果が届いたら')
     other = sleeping('calendar' => '健診', 'slack' => SLACK, 'at' => '2027-03-14')
-    remote([{id: id, met: true, reason: "clinic 結果\n2026-12-03"}, {id: other, met: false}])
+    claude_turns(turn([LOAD, mail('from:@mymc.clinic after:2026/12/02'), calendar('健診'), slack_thread('C123', '1796197320.803799')],
+                    [{id: id, met: true, reason: "clinic 結果\n2026-12-03"}, {id: other, met: false}]))
     run_yk('watch')
     assert_equal ['claude'], calls
     assert_equal 'todo', Yarukoto.parse(text(id)).first['status']
@@ -241,10 +319,11 @@ class YarukotoWatchTest < Minitest::Test
     [[], [{id: id, met: false}], [{id: id, error: 'no access'}], [{id: id, met: true}],
      [{id: id, met: 'true', reason: 'x'}], [{id: id, met: true, reason: ' '}],
      [{id: id, met: true, reason: 'x', error: 'failed'}]].each do |rows|
-      remote(rows)
+      claude_turns(turn([LOAD, mail('results')], rows))
       run_yk('watch')
       assert_equal original, text(id)
     end
+    File.unlink(File.join(@root, 'claude-script.json'))
     remote([{id: id, met: true, reason: 'received'}])
     [{ 'NO_TOOL' => '1' }, { 'CLAUDE_FAIL' => '1' }].each do |env|
       run_yk('watch', env: env)
@@ -255,17 +334,170 @@ class YarukotoWatchTest < Minitest::Test
     assert_includes File.read(File.join(@state, 'watch.log')), 'claude failed'
   end
 
+  def test_wake_retries_only_unconfirmed_items
+    first = sleeping('mail' => 'invoice')
+    second = sleeping('mail' => 'contract')
+    rows = [{id: first, met: true, reason: 'received'}, {id: second, met: true, reason: 'signed'}]
+    # The second run searches one item only, so its claim about the other is not taken.
+    claude_turns(turn([], rows), turn([LOAD, mail('invoice')], rows), turn([LOAD, mail('contract')], rows))
+    run_yk('watch')
+    assert_equal %w[claude claude claude], calls
+    assert_equal %w[todo todo], [status(first), status(second)]
+    [first, second].each { |id| assert_equal 1, text(id).scan('寝かせ明け').size }
+    assert_equal 2, File.readlines(File.join(@root, 'muse', 'inbox')).size
+    assert_includes prompts[1], first
+    refute_includes prompts[2], first
+    assert_includes prompts[2], second
+    assert_empty log
+  end
+
+  def test_wake_keeps_confirmed_results_when_later_runs_fail
+    first = sleeping('mail' => 'invoice')
+    quiet = sleeping('mail' => 'receipt')
+    second = sleeping('mail' => 'contract')
+    claude_turns(turn([LOAD, mail('invoice'), mail('receipt')], [{id: first, met: true, reason: 'received'}, {id: quiet, met: false}]), { fail: true })
+    run_yk('watch')
+    assert_equal 3, calls.size
+    assert_equal %w[todo snoozed snoozed], [first, quiet, second].map { |id| status(id) }
+    refute_includes prompts.last, quiet
+    assert_equal 1, log.lines.size
+    assert_includes log, "#{second}: claude failed"
+  end
+
+  def test_wake_rejects_results_without_a_search_of_the_condition
+    id = sleeping('mail' => 'from:a@example.com')
+    original = text(id)
+    unproven = [[LOAD], [LOAD, mail('from:a@example.com', failed: true)], [LOAD, mail('from:b@example.com')],
+                [LOAD, mail('from:a@example.com subject:x')], [LOAD, mail('from:a@example.com after:2026/12/03')],
+                [LOAD, mail('')], [LOAD, calendar('from:a@example.com')],
+                [LOAD, ['mcp__claude_ai_Gmail__get_thread', { threadId: 'from:a@example.com' }]]]
+    unproven.product([{met: true, reason: 'received'}, {met: false}]).each do |used, row|
+      FileUtils.rm_f(File.join(@state, 'watch.log'))
+      claude_turns(turn(used, [row.merge(id: id)]))
+      run_yk('watch')
+      assert_equal 3, calls.size, used.inspect
+      assert_equal original, text(id)
+      assert_equal 1, log.lines.size
+      assert_includes log, id
+    end
+    refute File.exist?(File.join(@root, 'muse', 'inbox'))
+  end
+
+  def test_wake_not_met_needs_every_condition_and_met_needs_one
+    id = sleeping('mail' => 'results', 'calendar' => '健診')
+    claude_turns(turn([LOAD, mail('results')], [{id: id, met: false}]))
+    run_yk('watch')
+    assert_equal 3, calls.size
+    assert_equal 'snoozed', status(id)
+    assert_includes log, id
+    FileUtils.rm_f(File.join(@state, 'watch.log'))
+    claude_turns(turn([LOAD, mail('results'), calendar('健診')], [{id: id, met: false}]))
+    run_yk('watch')
+    assert_equal ['claude'], calls
+    assert_equal 'snoozed', status(id)
+    assert_empty log
+    claude_turns(turn([LOAD, mail('results')], [{id: id, met: true, reason: 'received'}]))
+    run_yk('watch')
+    assert_equal ['claude'], calls
+    assert_equal 'todo', status(id)
+  end
+
+  def test_wake_matches_grouped_and_split_search_words
+    search = 'mcp__claude_ai_Slack__slack_search_public_and_private'
+    grouped = sleeping('mail' => 'from:a@example.com OR from:b@example.com')
+    split = sleeping('slack' => '"release note" in:#general')
+    claude_turns(turn([LOAD, mail('(from:a@example.com OR from:b@example.com) after:2026/12/02'),
+                     [search, { keywords: ['"release note"'], filters: 'in:#general after:2026-12-01', after: Time.iso8601('2026-12-02T10:00:00+09:00').to_i.to_s, natural_language_query: 'any news?' }]],
+                    [{id: grouped, met: false}, {id: split, met: false}]))
+    run_yk('watch')
+    assert_equal ['claude'], calls
+    assert_empty log
+  end
+
+  def test_wake_reads_the_slack_thread_of_the_condition
+    id = sleeping('slack' => SLACK)
+    claude_turns(turn([LOAD, slack_thread('C123', '1.000000')], [{id: id, met: true, reason: 'replied'}]))
+    run_yk('watch')
+    assert_equal 3, calls.size
+    assert_equal 'snoozed', status(id)
+  end
+
+  def test_wake_prompt_loads_only_the_needed_tools_first
+    sleeping('mail' => 'results')
+    sleeping('slack' => SLACK)
+    claude_turns(turn([LOAD], []))
+    run_yk('watch')
+    assert_includes prompts.first, 'query="select:mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Slack__slack_read_thread"'
+    refute_includes prompts.first, 'mcp__claude_ai_Google_Calendar'
+  end
+
+  JIRA_ROW = { url: JIRA, status: 'todo', updated: 'one', comment_count: 0 }.freeze
+  SLACK_ROW = { url: SLACK, reply_count: 1 }.freeze
+  ESA_ROW = { url: ESA, revision: 1, comment_count: 0 }.freeze
+
+  def test_url_watch_retries_only_unconfirmed_urls
+    create(JIRA, SLACK, ESA)
+    rows = [JIRA_ROW, SLACK_ROW, ESA_ROW]
+    claude_turns(turn([], rows),
+               turn([LOAD, jira('getJiraIssue'), jira('listJiraIssueComments'), esa('esa_get_post')], rows),
+               turn([LOAD, slack_thread('C123', '1796197320.803799'), esa('esa_get_post'), esa('esa_get_post_comments')], rows))
+    run_yk('watch')
+    assert_equal 3, calls.size
+    assert_equal [JIRA, SLACK, ESA].sort, JSON.parse(state).keys.sort
+    [JIRA, SLACK, ESA].each { |url| assert_includes prompts[1], url }
+    refute_includes prompts[2], JIRA
+    refute_includes prompts[2], 'getJiraIssue,'
+    assert_includes prompts[2], 'query="select:mcp__claude_ai_Slack__slack_read_thread,mcp__claude_ai_esa__esa_get_post,mcp__claude_ai_esa__esa_get_post_comments"'
+    assert_empty log
+  end
+
+  def test_url_watch_rejects_results_without_a_read_of_the_url
+    id = create(JIRA, SLACK, ESA)
+    good = [LOAD, jira('getJiraIssue'), jira('listJiraIssueComments'), slack_thread('C123', '1796197320.803799'),
+            esa('esa_get_post'), esa('esa_get_post_comments')]
+    claude_turns(turn(good, [JIRA_ROW, SLACK_ROW, ESA_ROW]))
+    run_yk('watch')
+    assert_equal ['claude'], calls
+    original = text(id)
+    saved = state
+    changed = [JIRA_ROW.merge(status: 'done'), SLACK_ROW.merge(reply_count: 9), ESA_ROW.merge(revision: 9)]
+    [[LOAD],
+     [LOAD, jira('getJiraIssue', failed: true), jira('listJiraIssueComments'), esa('esa_get_post')],
+     [LOAD, jira('getJiraIssue', 'TEST-13'), jira('listJiraIssueComments', 'TEST-13'), slack_thread('C123', '1.000000'),
+      esa('esa_get_post', 2), esa('esa_get_post_comments', 2)],
+     [LOAD, jira('getJiraIssue'), esa('esa_get_post', team: 'other'), esa('esa_get_post_comments', team: 'other')]].each do |used|
+      FileUtils.rm_f(File.join(@state, 'watch.log'))
+      claude_turns(turn(used, changed))
+      run_yk('watch')
+      assert_equal 3, calls.size, used.inspect
+      assert_equal saved, state
+      assert_equal original, text(id)
+      assert_equal 3, log.lines.size
+      [JIRA, SLACK, ESA].each { |url| assert_includes log, "#{url}: claude result without a successful read" }
+    end
+  end
+
+  def test_url_watch_keeps_confirmed_snapshots_when_later_runs_fail
+    create(JIRA, SLACK)
+    claude_turns(turn([LOAD, slack_thread('C123', '1796197320.803799')], [SLACK_ROW]), { fail: true })
+    run_yk('watch')
+    assert_equal 3, calls.size
+    assert_equal [SLACK], JSON.parse(state).keys
+    assert_equal 1, log.lines.size
+    assert_includes log, "#{JIRA}: claude failed"
+  end
+
   def test_wake_dry_run_and_outside_area
     due = sleeping('at' => '2026-12-03')
-    mail = sleeping('mail' => 'results')
+    received = sleeping('mail' => 'results')
     other = sleeping({ 'at' => '2026-12-03' }, area: 'personal')
-    before = [due, mail, other].map { |id| text(id) }
-    remote([{id: mail, met: true, reason: 'received'}])
+    before = [due, received, other].map { |id| text(id) }
+    claude_turns(turn([LOAD, mail('results')], [{id: received, met: true, reason: 'received'}]))
     out, = run_yk('watch', '--dry-run')
     assert_includes out, "#{due} 寝かせ明け:"
-    assert_includes out, "#{mail} 寝かせ明け: received"
+    assert_includes out, "#{received} 寝かせ明け: received"
     refute_includes out, other
-    assert_equal before, [due, mail, other].map { |id| text(id) }
+    assert_equal before, [due, received, other].map { |id| text(id) }
     assert_equal ['claude'], calls
     refute File.exist?(File.join(@root, 'muse', 'inbox'))
     run_yk('watch')
@@ -292,12 +524,14 @@ class YarukotoWatchTest < Minitest::Test
       Dir.glob(File.join(root, 'store', 'yk-*.md')).each do |path|
         File.write(path, File.read(path).sub('status: snoozed', 'status: doing'))
       end
-      puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', content: 'data'}]})
+      puts JSON.generate(type: 'assistant', message: {content: [{type: 'tool_use', id: 't', name: 'mcp__claude_ai_Gmail__search_threads', input: {query: 'results'}}]})
+      puts JSON.generate(type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 't', content: 'data'}]})
       puts JSON.generate(type: 'result', result: File.read(File.join(root, 'claude.json')))
     RUBY
     remote([{id: id, met: true, reason: 'received'}])
     run_yk('watch')
     assert_equal 'doing', Yarukoto.parse(text(id)).first['status']
+    assert_empty log
     refute_includes text(id), '寝かせ明け'
     refute File.exist?(File.join(@root, 'muse', 'inbox'))
   end
@@ -375,7 +609,8 @@ class YarukotoWatchTest < Minitest::Test
     run_yk('watch')
     assert_includes text(id), 'TEST-12 が 作業中 → 完了'
     assert_includes text(id), 'Slack スレッド C123/1796197320.803799 に b が返信（返信 2→3）'
-    assert_equal 5, Dir.glob(File.join(@state, 'watch-logs', '*.jsonl')).size
+    # Each of the three failing checks above runs claude three times.
+    assert_equal 11, Dir.glob(File.join(@state, 'watch-logs', '*.jsonl')).size
   end
 
   def test_slack_only_notifies_for_reply_count_or_valid_timestamp_changes

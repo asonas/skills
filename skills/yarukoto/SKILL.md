@@ -47,7 +47,7 @@ Things のエリア名は仕事・個人が既定で、`yarukoto-config.md` の 
 `yarukoto watch --add <id> <url>...` は http(s) URL を重複なく追記する。
 `yarukoto watch [--dry-run] [--area A] [--anytime]` は、このマシンが受け持つ area の done・dropped 以外（proposed を含む）を平日9:00〜20:00に見回る。
 URLの見回りは初回は記録だけを残し、次回以降に変化があれば `## やりとり` に `watch` の名で追記して親方に知らせる。URLの変化では項目の状態は変えない。
-GitHub は gh、Jira・Slack・esa は読み取り専用のコネクタを claude 経由で使う。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
+GitHub は gh、Jira・Slack・esa は読み取り専用のコネクタを claude 経由で使う。Jira・Slack・esa の取得を確かめられなかった URL だけを、30秒おいて最初の回を含めて3回まで取得し直す。取得失敗は前の正常値を残し、ローカルの state ディレクトリの `watch.log` に記録する。
 asonas 本人かエージェントが `yarukoto watch --subscribe URL... [--area A] [--from SOURCE]` で項目に属さない購読を追加する。area は work か personal で、省略できるのはこのマシンの受け持ちが1つの時だけ。
 `yarukoto watch --unsubscribe URL...` で記録を残して解除し、`yarukoto watch --subscriptions [--json]` で一覧を見る。
 購読は `<store_dir>/yarukoto-subscriptions.md` の frontmatter に保存し、受け持つ area の変化を同じファイルの `## やりとり` に記録して親方へ知らせる。項目と同じ URL は一度だけ取得する。
@@ -105,6 +105,7 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 `yarukoto snooze <id> --at 2027-03-14 --mail 'from:@mymc.clinic' --note '健診の結果が届いたら'` のように指定する。
 条件は時刻（`--at`、日付はローカルの0時）、Gmail検索式（`--mail`）、予定の検索語（`--calendar`）、SlackスレッドURLか検索語（`--slack`）。
 複数の条件はORで、どれかを満たすと `watch` が `todo` に戻し、やりとりに理由を書いて親方に知らせる。メール・予定・Slackは寝かせた後に現れたものを確かめる。
+検索の成功を確かめられなかった項目だけを、30秒おいて最初の回を含めて3回まで確かめ直す。それでも確かめられなければ、寝かせたまま `watch.log` に残す。
 `--note` は何を待つかの補足で、単独では寝かせられない。再度 `snooze` すると条件と寝かせた時刻を置き換える。
 手で起こす時は `yarukoto set <id> status=todo`。寝かせ中は一覧の最後に並び、things-syncの対象から外れる（既存のthings_idは残る）。
 
