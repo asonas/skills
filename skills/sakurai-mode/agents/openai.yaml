@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sakurai Mode"
+  short_description: "ゲームの手応えや遊びにくさを場面から診断し、実装して検証する"
+  default_prompt: "$asonas:sakurai-mode でこのゲームの遊びにくい場面を特定し、面白さを残す変更を一つ実装して、同じ操作の前後を比べてください。"
