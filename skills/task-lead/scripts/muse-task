@@ -41,6 +41,7 @@ Usage:
 Who writes the code is set per machine in ~/.config/muse-task/config.json
 (MUSE_TASK_CONFIG overrides the path): {"coder": "claude"} makes the lead write
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
+Keep a lead that opened a pull request until the request is merged or closed.
 --needs names who has to act: "asonas: <what>" or "<person>: <what>".
 While a lead is taken, say and trust fail, close fails until its terminal has
 ended, and notify sends nothing.

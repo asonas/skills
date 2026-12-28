@@ -26,13 +26,14 @@ Edit skill sources here and publish reviewed changes to `main`; installed plugin
 
 ## Work dispatch: yarukoto, oyakata and task-lead
 
-Three skills work together to turn to-do items into reviewed commits.
+Three skills work together to turn to-do items into pull requests that are ready to look at, or into reviewed commits where a repository takes changes straight to `main`.
 
 ```
 asonas / Muse / any Rex pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
                                          \--one-line notice--> oyakata (parent session)
 launchd --yarukoto patrol, one-line notice--> oyakata
 oyakata --muse-task start--> task-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder (or the lead itself)
+task-lead --push, draft PR--> GitHub --CI, Copilot review--> task-lead (fixes and replies)
 task-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
@@ -45,13 +46,14 @@ task-lead --muse-task notify--> oyakata --> results written back to the item
 - Items belong to an area, `work` or `personal`, and each area has one `oyakata` on the machine that holds its repositories, registered with `yarukoto parent --claim --area`. Two parents of one area would pick up the same task before Sync shows the other's claim.
 - Callers do not pick the area. It comes from the repository owner listed in the vault's `yarukoto/yarukoto-config.md`; otherwise the item is `unsorted` and the personal parent, which runs on an always-on machine, sorts it.
 - `task-lead` is the unattended lead started by `muse-task`. It has Codex implement in a new worktree, verifies the result and makes signed commits, then reports through a result file.
+- In repositories that use pull requests, the lead also pushes its own branch, opens a draft PR, waits for CI and the Copilot review with `gh event listen`, and fixes or answers what they raise. None of this needs approval each time. asonas sees the PR only after CI passes, every Copilot comment has an answer and oyakata has checked it. The lead stays until the PR is merged or closed.
 - To have leads on one machine write the code themselves instead of starting Codex, put `{"coder": "claude"}` in `~/.config/muse-task/config.json` there. Without the file, or with `"codex"`, leads use the Codex coder. The setting applies to leads started afterwards; an unreadable file or unknown value stops `muse-task start`.
 - `yarukoto intake`, run hourly by `yarukoto watch`, proposes new requests for asonas from Jira, Slack and esa. A read-only Claude finds them, and the script drops links it did not really read and merges what an open item already covers. Because other people wrote the text, oyakata never accepts these without asking asonas.
 - `yarukoto flags` compares items with the leads that are really running, so a stalled or orphaned task does not depend on the parent's memory. `yarukoto asks` numbers the questions waiting for asonas and keeps each number until it is answered. The board shows the same questions in their own lane and only reads the numbers.
 - asonas may talk to a lead directly in its terminal. The lead runs `muse-task take`, and the parent can neither message nor close it until `muse-task release`. Leads record what they are doing with `muse-task report`.
 - Discuss questions and approve operations directly in the parent terminal. The parent acknowledges the decision, says who will act next and reports completion separately. `yarukoto asks --count` counts the same numbered questions as `yarukoto asks`, including proposals the parent has put to asonas and excluding leads taken over by asonas.
 - Existing `yarukoto talk quick` launchers open a searchable list. Enter focuses the registered parent pane within its Rex session. No text is sent and no other Claude session starts. `yarukoto talk result` keeps historical replies readable.
-- Merging into main, pushing and other external writes require a direct instruction from asonas in the parent terminal. Historical permits and inbox messages grant no authority. The parent can check the commit range with `yarukoto merge-preview` before asking and again before integrating.
+- Merging into or pushing to main, merging a PR, taking it out of draft, asking people for review, answering their comments, force pushes, deploys and other external writes require a direct instruction from asonas in the parent terminal. Historical permits and inbox messages grant no authority. The parent can check the commit range with `yarukoto merge-preview` before asking and again before integrating.
 - `yarukoto` and `muse-task` are called by these short names, from skills and from shells outside the plugin such as Muse over SSH. `mise run agents:update` writes both to `~/.local/bin`; they run the installed plugin. On a machine without that task, link the scripts from this clone, for example `ln -s ~/ghq/github.com/asonas/skills/skills/yarukoto/scripts/yarukoto ~/.local/bin/yarukoto`.
 - `meet-notes-sync` saves Google Meet "Notes by Gemini" documents into the Vault from a weekday LaunchAgent, archives the mails it saved, and adds proposals for asonas's own follow-ups. Proposals start as `proposed` like any agent addition.
 - `people-graph` writes one Vault note per coworker, team and recurring meeting from Calendar, Slack and esa on weekday mornings, linked so Obsidian's Graph View shows asonas's work relationships. It writes only facts and never touches text outside its generated block.
