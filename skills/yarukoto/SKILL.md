@@ -105,6 +105,7 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 `yarukoto snooze <id> --at 2027-03-14 --mail 'from:@mymc.clinic' --note '健診の結果が届いたら'` のように指定する。
 条件は時刻（`--at`、日付はローカルの0時）、Gmail検索式（`--mail`）、予定の検索語（`--calendar`）、SlackスレッドURLか検索語（`--slack`）。
 複数の条件はORで、どれかを満たすと `watch` が `todo` に戻し、やりとりに理由を書いて親方に知らせる。メール・予定・Slackは寝かせた後に現れたものを確かめる。
+検索の成功を確かめられなかった項目だけを、30秒おいて最初の回を含めて3回まで確かめ直す。それでも確かめられなければ、寝かせたまま `watch.log` に残す。
 `--note` は何を待つかの補足で、単独では寝かせられない。再度 `snooze` すると条件と寝かせた時刻を置き換える。
 手で起こす時は `yarukoto set <id> status=todo`。寝かせ中は一覧の最後に並び、things-syncの対象から外れる（既存のthings_idは残る）。
 
