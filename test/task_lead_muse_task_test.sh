@@ -305,6 +305,15 @@ told() { "$script" notify "$name" 2> /dev/null; "$script" inbox; }
 printf 'status: needs-decision\n\nBODY-SECRET\n' > "$result"
 [ "$(told)" = "[muse-task] $name finished: status=needs-decision result=$result" ] || fail "notify line"
 [ -z "$("$script" inbox)" ] || fail "inbox kept lines that were read"
+# The marker that agent-light watches moves only when lines were read, and
+# failing to write it changes nothing for the parent.
+[ -e "$tmp/state/inbox.read" ] || fail "reading the inbox left no marker"
+command rm "$tmp/state/inbox.read"
+[ -z "$("$script" inbox)" ] && [ ! -e "$tmp/state/inbox.read" ] || fail "an empty inbox left a marker"
+ln -s "$tmp/missing/marker" "$tmp/state/inbox.read"
+"$script" tell unmarked
+[ "$("$script" inbox)" = unmarked ] || fail "an unwritable marker lost a line"
+command rm "$tmp/state/inbox.read"
 command rm "$result"
 [ "$(told)" = "[muse-task] $name finished: status=unknown result=$result" ] || fail "missing result status"
 for contents in 'no status line' 'status:   ' 'status: done BODY-SECRET'; do

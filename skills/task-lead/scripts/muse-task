@@ -480,6 +480,8 @@ cmd_inbox() {
     mv -f "$inbox" "$taken" 2>/dev/null || return 0
     cat "$taken"
     rm -f "$taken"
+    # agent-light watches this file. Reading the inbox must not depend on it.
+    touch "$STATE_DIR/inbox.read" 2>/dev/null || true
 }
 
 # Enter would answer a dialog instead of sending the text.
