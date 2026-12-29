@@ -32,14 +32,14 @@ Three skills work together to turn to-do items into pull requests that are ready
 asonas / Muse / any Rex pane / agents --yarukoto add--> <vault>/yarukoto/<id>.md
                                          \--one-line notice--> oyakata (parent session)
 launchd --yarukoto patrol, one-line notice--> oyakata
-oyakata --muse-task start--> task-lead (Claude lead, tab in the parent's Rex session) --rex split--> Codex coder (or the lead itself)
+oyakata --muse-task start--> task-lead (Claude lead, tab in the Rex session "leaders") --rex split--> Codex coder (or the lead itself)
 task-lead --push, draft PR--> GitHub --CI, Copilot review--> task-lead (fixes and replies)
 task-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
 - `yarukoto` keeps tasks, habits and read-later items as Markdown files with YAML frontmatter in the Vault. Every caller uses the same script, which owns IDs, the schema and locking. Items added from inside an agent start as proposals. The parent session places each one on a value x required-judgment matrix and either accepts it or asks asonas.
 - `owner: asonas` marks tasks for asonas to do personally; oyakata leaves them to asonas. `yarukoto things-sync` syncs these tasks with Things 3 only for this machine's assigned areas.
-- Start the parent once with `rex new oyakata -c ~ -- claude "/asonas:oyakata"`. Keep that Claude session and its background inbox reader running. It hands repository tasks to leads, answers read-only tasks itself and records results on the items. Each lead has a tab in the parent's Rex session and its coders run in panes.
+- Start the parent once with `rex new oyakata -c ~ -- claude "/asonas:oyakata"`. Keep that Claude session and its background inbox reader running. It hands repository tasks to leads, answers read-only tasks itself and records results on the items. Each lead has a tab in the Rex session `leaders`, apart from the parent, and its coders run in panes. `muse-task start` creates that session if it is missing, and refuses to start a lead while several sessions have that name.
 - The `yarukoto patrol` LaunchAgent drives the regular rounds. Every half hour it checks local work and queues one notice when something new needs attention. Preview with `yarukoto patrol --dry-run`. See the [installation instructions](skills/yarukoto/SKILL.md#定期実行). On a machine without the agent, `/loop 30m /asonas:oyakata` can drive the rounds instead.
 - Notices go to an inbox file that the parent waits on, not to its pane, so they cannot be mixed into text asonas is typing.
 - Items reach every machine through Obsidian Sync, so any machine may add them, and item IDs carry the machine name.

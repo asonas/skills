@@ -11,12 +11,13 @@ STATE_DIR="${MUSE_TASK_STATE:-$HOME/.local/state/muse-task}"
 CODER_MODEL="${MUSE_TASK_CODER_MODEL:-gpt-6.1-sol}"
 CODER_EFFORT="${MUSE_TASK_CODER_EFFORT:-low}"
 CONFIG="${MUSE_TASK_CONFIG:-$HOME/.config/muse-task/config.json}"
+LEAD_SESSION=leaders
 
 usage() {
     cat <<'USAGE'
 Usage:
   muse-task start <repo> <task> [--title TEXT]
-                                      Open a tab in the parent's session, or a new named session
+                                      Open a tab in the Rex session "leaders", made if missing
   muse-task run <repo> <task> [secs]  Start a lead and wait; print the result file if it stopped
   muse-task ls [--json]               List tasks with lead and result statuses
   muse-task wait <name> [secs]        Wait until the lead stops working (default 600)
@@ -27,7 +28,7 @@ Usage:
                                       Record what the lead is doing and what it waits for
   muse-task say <name> <text>         Send an answer or instruction to the lead
   muse-task trust <name>              Answer "Yes" to Claude's folder-trust dialog (after asonas approves)
-  muse-task close <name>              End the lead's tab, coders included; the result file stays
+  muse-task close <name>              End the lead's tab, coders included; the result file and "leaders" stay
   muse-task take <name>               Mark that asonas works with the lead directly
   muse-task release <name>            Remove that mark
   muse-task parent [--claim [--force]]
@@ -38,6 +39,7 @@ Usage:
 
 <repo> is a path, or a name or owner/name known to ghq.
 --title sets the sidebar label (also accepted by run).
+start fails if several sessions are named "leaders"; rename or merge them first.
 Who writes the code is set per machine in ~/.config/muse-task/config.json
 (MUSE_TASK_CONFIG overrides the path): {"coder": "claude"} makes the lead write
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
@@ -116,11 +118,37 @@ parse_title() {
     done
 }
 
+# Prints the window record of the new tab. Call it in a subshell: that ends
+# the lock on every way out. Rex must not inherit the lock, because a server
+# that it starts would hold it for good.
+open_lead_tab() {
+    local label="$1" repo="$2" sessions ids out
+    shift 2
+    exec 9> "$STATE_DIR/.leaders.lock" || die "cannot open the lock for session $LEAD_SESSION"
+    lockf -s -t 30 9 || die "another start is holding the lock for session $LEAD_SESSION"
+    sessions="$(rex session ls --json 9>&-)" || die "cannot list Rex sessions"
+    ids="$(printf '%s' "$sessions" | jq -er --arg label "$LEAD_SESSION" '
+        if (.sessions | type) == "array" then [.sessions[] | select(.label == $label) | .session_id] | join(" ")
+        else error("no session list") end' 2>/dev/null)" || die "unusable Rex session list"
+    case "$ids" in
+        "")
+            out="$(rex new "$LEAD_SESSION" --window "$label" -c "$repo" --json -- "$@" 9>&-)" || die "rex new failed: $out"
+            # close ends a session that its record names, as leads once had their
+            # own. This one is shared, so only the tab is recorded.
+            printf '%s' "$out" | jq -e '.initial_windows[0]' || die "unusable answer from rex new: $out" ;;
+        *" "*)
+            die "several Rex sessions are named $LEAD_SESSION, so no lead was started; rename or merge them: $ids" ;;
+        *)
+            out="$(rex window new -s "$ids" "$label" -c "$repo" --focus=false --json -- "$@" 9>&-)" || die "rex window new failed: $out"
+            printf '%s\n' "$out" ;;
+    esac
+}
+
 cmd_start() {
     parse_title "$@"
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || { usage >&2; exit 2; }
-    local repo base name dir result prompt out stamp suffix attempt base_limit label parent code=3 coder coder_line settings
+    local repo base name dir result prompt out stamp suffix attempt base_limit label coder coder_line settings
     repo="$(resolve_repo "$1")"
     coder="$(coder)" || exit $?
     coder_line="Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}"
@@ -157,23 +185,13 @@ $2"
     text_id "$prompt" > "$dir/sent"
     settings="$(hook_settings "$dir")"
 
-    parent="$(parent_block)"
-    if [ -n "$parent" ]; then
-        code=0
-        out="$(rex window new -s "$parent" "$label" -c "$repo" --focus=false --json \
-            -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" --settings "$settings" "$prompt")" || code=$?
-    fi
-    case "$code" in
-        0) ;;
-        3) out="$(rex new "$name" --window "$label" -c "$repo" --json \
-               -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" --settings "$settings" "$prompt")" \
-               || { command rm -rf "$dir"; die "rex new failed: $out"; } ;;
-        *) command rm -rf "$dir"; die "rex window new failed: $out" ;;
-    esac
+    out="$(open_lead_tab "$label" "$repo" /usr/bin/env "PATH=$PATH" \
+        claude --permission-mode auto -n "$label" --settings "$settings" "$prompt")" \
+        || { command rm -rf "$dir"; exit 1; }
     printf '%s\n' "$out" > "$dir/launch.json"
     echo "name: $name"
     echo "tab: $label"
-    [ "$code" != 3 ] || echo "session: $name"
+    echo "session: $LEAD_SESSION"
     echo "repo: $repo"
     echo "result: $result"
 }

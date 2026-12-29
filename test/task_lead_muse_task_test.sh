@@ -22,6 +22,7 @@ case "$1 $2 ${7:-}" in
     "api call"*)
           if [ -n "${FAKE_RESOLVE:-}" ]; then echo "$FAKE_RESOLVE"; exit; fi
           printf '%s' "$4" | jq --arg state "${FAKE_REX_STATE-done}" '{results: [.queries[] | {query:., status:(if $state == "gone" then "not_found" else "resolved" end), target:{session_id:"session:s9",window_id:"window:w9",block_id:.}}]}' ;;
+    "session ls"*) none='{"sessions":[]}'; printf '%s\n' "${FAKE_SESSIONS-$none}" ;;
     "session inspect"*)
           if [ -n "${FAKE_INSPECT:-}" ]; then echo "$FAKE_INSPECT"; else echo '{"session_id":"session:s9"}'; fi ;;
     "window new"*)
@@ -29,7 +30,8 @@ case "$1 $2 ${7:-}" in
           echo '{"window_id":"window:w9","block_ids":["block:b9"]}' ;;
     new*) [ -z "${FAKE_REX_NEW_FAIL:-}" ] || { echo 'Error: no'; exit 1; }
           if [ "${FAKE_RESULT_BODY+x}" = x ]; then
-              printf '%s\n' "$FAKE_RESULT_BODY" > "$MUSE_TASK_STATE/$2/result.md"
+              result="$(printf '%s\n' "$@" | sed -n 's/^Result file: //p')"
+              printf '%s\n' "$FAKE_RESULT_BODY" > "$result"
           fi
           echo '{"session_id":"session:s9","initial_windows":[{"window_id":"window:w9","block_ids":["block:b9"]}]}' ;;
     "block call program_status")
@@ -67,10 +69,10 @@ out="$("$script" start widget "Fix the typo in README")"
 name="$(printf '%s\n' "$out" | sed -n 's/^name: //p')"
 [[ "$name" =~ ^lead-widget-[0-9]{10}$ ]] || fail "unexpected name: $name"
 [ "${#name}" -le 32 ] || fail "name longer than 32 characters"
-printf '%s\n' "$out" | grep -qx "session: $name" || fail "session not reported"
+printf '%s\n' "$out" | grep -qx "session: leaders" || fail "session not reported"
 
 launch="$(tr "\0" " " < "$tmp/rex.log")"
-for want in "new $name --window $name -c $tmp/repos/github.com/acme/widget --json --" \
+for want in "new leaders --window $name -c $tmp/repos/github.com/acme/widget --json --" \
     "claude --permission-mode auto" "$root/skills/task-lead/SKILL.md" \
     "Result file: $tmp/state/$name/result.md" "Fix the typo in README"; do
     [[ "$launch" == *"$want"* ]] || fail "launch lacks: $want"
@@ -117,7 +119,8 @@ FAKE_REX_SCREEN="$dialog" "$script" trust "$name" | grep -q "^trusted" || fail "
 tail -1 "$tmp/rex.log" | tr '\0' ' ' | grep -q "send-key -s block:b9 -b block:b9 down enter" || fail "trust did not answer Yes"
 
 "$script" close "$name" | grep -q "closed $name" || fail "close"
-tr '\0' ' ' < "$tmp/rex.log" | grep -q "kill session:s9" || fail "close did not end the session"
+tr '\0' ' ' < "$tmp/rex.log" | grep -q "window close window:w9 -s session:s9" || fail "close did not end the tab"
+if grep -a -q '^kill' "$tmp/rex.log"; then fail "close ended the leaders session"; fi
 if FAKE_REX_DOWN=1 "$script" close "$name" > /dev/null 2>&1; then fail "close claimed success without Rex"; fi
 [ -f "$tmp/state/$name/result.md" ] || fail "close removed the result"
 
@@ -442,9 +445,9 @@ out="$("$script" start --title $'  Read\ncode\t ' widget x)"
 tab="$(printf '%s\n' "$out" | sed -n 's/^name: //p')"
 [ "$(cat "$MUSE_TASK_STATE/$tab/title")" = 'Read code' ] || fail "normalized title"
 tr '\0' ' ' < "$tmp/rex.log" > "$tmp/actual"
-grep -q 'window new -s block:parent Read code .*--focus=false' "$tmp/actual" || fail "parent tab launch"
+grep -q '^new leaders --window Read code ' "$tmp/actual" || fail "leaders not created"
 grep -q 'claude --permission-mode auto -n Read code' "$tmp/actual" || fail "claude title"
-if grep -q '^new ' "$tmp/actual"; then fail "tab made a session"; fi
+if grep -q 'block:parent' "$tmp/actual"; then fail "start touched the parent"; fi
 [ "$("$script" ls | cut -f6)" = 'Read code' ] || fail "title column"
 "$script" ls --json | jq -e '.[0].title == "Read code"' > /dev/null || fail "JSON title"
 "$script" report "$tab" --doing reading > /dev/null
@@ -460,9 +463,21 @@ for args in blank missing; do
     fi
 done
 before="$(find "$MUSE_TASK_STATE" -name meta | wc -l)"
-if FAKE_WINDOW_FAIL=1 "$script" start widget x > /dev/null 2>&1; then fail "window failure accepted"; fi
-[ "$(find "$MUSE_TASK_STATE" -name meta | wc -l)" = "$before" ] || fail "window failure left folder"
-FAKE_WINDOW_FAIL=3 "$script" start widget x > /dev/null || fail "gone parent fallback"
+: > "$tmp/rex.log"
+one='{"sessions":[{"session_id":"session:l1","label":"leaders"}]}'
+for code in 1 3; do
+    if FAKE_SESSIONS="$one" FAKE_WINDOW_FAIL="$code" "$script" start widget x > /dev/null 2>&1; then fail "window failure $code accepted"; fi
+done
+two='{"sessions":[{"session_id":"session:l1","label":"leaders"},{"session_id":"session:l2","label":"leaders"}]}'
+if FAKE_SESSIONS="$two" "$script" start widget x > /dev/null 2> "$tmp/err"; then fail "chose between two leaders sessions"; fi
+grep -q 'session:l1 session:l2' "$tmp/err" || fail "duplicate sessions not named"
+for broken in '' '{}' 'not json'; do
+    if FAKE_SESSIONS="$broken" "$script" start widget x > /dev/null 2>&1; then fail "unusable session list accepted: $broken"; fi
+done
+if FAKE_REX_DOWN=1 "$script" start widget x > /dev/null 2>&1; then fail "started without a session list"; fi
+if grep -a -q '^new' "$tmp/rex.log"; then fail "failed start made a session"; fi
+[ "$(find "$MUSE_TASK_STATE" -name meta | wc -l)" = "$before" ] || fail "failed start left a folder"
+"$script" start widget x > /dev/null || fail "start next to another lead"
 if "$script" close "$tab" > /dev/null 2>&1; then fail "shared parent tab closed"; fi
 export FAKE_RESOLVE='{"results":[{"query":"block:b9","status":"resolved","target":{"session_id":"session:moved","window_id":"window:moved"}},{"query":"window:w9","status":"not_found"}]}'
 # Use a record without neighbors to isolate the moved tab.
@@ -511,20 +526,24 @@ require 'json'
 file = ENV.fetch('REX_ROWS')
 sessions_file = ENV.fetch('REX_SESSIONS')
 rows = File.readlines(file, chomp: true).map(&:split)
-sessions = File.readlines(sessions_file, chomp: true)
+sessions = File.readlines(sessions_file, chomp: true).to_h { |l| l.split(' ', 2) }
 a = ARGV
 opt = ->(flag) { i = a.index(flag); i && a[i + 1] }
 case a[0, 2]
+when ['session', 'ls']
+  puts JSON.generate(sessions: sessions.map { |id, label| {session_id: id, label: label} })
+  $stdout.flush
+  sleep ENV['FAKE_LS_DELAY'].to_f
 when ['window', 'new'], ['new', a[1]]
   id = File.read(ENV.fetch('REX_COUNTER')).to_i + 1
   File.write(ENV.fetch('REX_COUNTER'), id.to_s)
   if a[0] == 'window'
-    parent = rows.find { |r| r[2] == opt.call('-s') }
-    exit 3 unless parent
-    session = parent[0]
+    session = opt.call('-s')
+    exit 3 unless sessions.key?(session)
+    abort 'new tab takes focus' unless a.include?('--focus=false')
   else
     session = "session:#{id}"
-    sessions << session
+    sessions[session] = a[1]
   end
   window, block = "window:#{id}", "block:#{id}"
   rows << [session, window, block]
@@ -539,7 +558,7 @@ when ['window', 'close']
   exit 3 unless rows.any? { |r| r[0] == opt.call('-s') && r[1] == a[2] }
   rows.reject! { |r| r[0] == opt.call('-s') && r[1] == a[2] }
 when ['session', 'inspect']
-  exit 3 unless sessions.include?(a[2])
+  exit 3 unless sessions.key?(a[2])
   windows = rows.select { |r| r[0] == a[2] }.map { |r| {window_id: r[1]} }.uniq
   puts JSON.generate({session_id: a[2]}.merge(windows.empty? ? {} : {windows: windows}))
 when ['kill', a[1]]
@@ -555,14 +574,14 @@ else
   abort "unsupported fake call: #{a.inspect}"
 end
 File.write(file, rows.map { |r| r.join(' ') + "\n" }.join)
-File.write(sessions_file, sessions.map { |s| s + "\n" }.join)
+File.write(sessions_file, sessions.map { |s| s.join(' ') + "\n" }.join)
 EOF
 chmod +x "$tmp/stateful-bin/rex"
 export PATH="$tmp/stateful-bin:$PATH" MUSE_TASK_STATE="$tmp/stateful-tasks"
 export REX_ROWS="$tmp/rows" REX_SESSIONS="$tmp/sessions" REX_COUNTER="$tmp/counter"
 mkdir -p "$MUSE_TASK_STATE"
 echo 'session:parent window:parent block:parent' > "$REX_ROWS"
-echo session:parent > "$REX_SESSIONS"
+printf '%s\n' 'session:parent oyakata' 'session:near leaders-old' 'session:case Leaders' > "$REX_SESSIONS"
 echo 0 > "$REX_COUNTER"
 echo block:parent > "$MUSE_TASK_STATE/parent"
 start_task() {
@@ -570,39 +589,76 @@ start_task() {
     output="$("$script" start widget x "$@")" || return $?
     printf '%s\n' "$output" | sed -n 's/^name: //p'
 }
+leaders() { grep -c ' leaders$' "$REX_SESSIONS" || true; }
+# The first lead makes the session, the next ones join it.
 first="$(start_task)"; second="$(start_task)"
-echo 'session:parent window:1 block:coder' >> "$REX_ROWS"
+printf '%s\n' 'session:parent window:parent block:parent' 'session:1 window:1 block:1' 'session:1 window:2 block:2' > "$tmp/expected"
+cmp "$REX_ROWS" "$tmp/expected" || fail "leads are not together in leaders"
+echo 'session:1 window:1 block:coder' >> "$REX_ROWS"
 : > "$FAKE_REX_LOG"
 "$script" say "$first" hello > /dev/null
 grep -q 'send -s block:1 -b block:1 ' "$FAKE_REX_LOG" || fail "stateful say target"
 [ "$(wc -l < "$FAKE_REX_LOG" | tr -d ' ')" = 2 ] || fail "stateful say touched neighbors"
 "$script" close "$first" > /dev/null
-printf '%s\n' 'session:parent window:parent block:parent' 'session:parent window:2 block:2' > "$tmp/expected"
+printf '%s\n' 'session:parent window:parent block:parent' 'session:1 window:2 block:2' > "$tmp/expected"
 cmp "$REX_ROWS" "$tmp/expected" || fail "close left wrong panes"
-sed 's/session:parent window:2/session:moved window:2/' "$REX_ROWS" > "$tmp/moved"
+sed 's/session:1 window:2/session:moved window:2/' "$REX_ROWS" > "$tmp/moved"
 command mv "$tmp/moved" "$REX_ROWS"
 echo 'session:moved window:other block:other' >> "$REX_ROWS"
-echo session:moved >> "$REX_SESSIONS"
+echo 'session:moved elsewhere' >> "$REX_SESSIONS"
 "$script" close "$second" > /dev/null
 grep -q 'window:other' "$REX_ROWS" || fail "moved neighbor removed"
 if grep -q 'window:2' "$REX_ROWS"; then fail "moved window survived"; fi
+
+# Closing the lead that made leaders, as the last one, leaves the empty
+# session. The next start works whether it is still there or not, and needs no parent.
 command rm "$MUSE_TASK_STATE/parent"
-old="$(start_task)"
-"$script" close "$old" > /dev/null
-if grep -q 'session:3' "$REX_SESSIONS"; then fail "empty old session survived"; fi
-old="$(start_task)"
-sed 's/session:4 window:4/session:parent window:4/' "$REX_ROWS" > "$tmp/moved"
-command mv "$tmp/moved" "$REX_ROWS"
-"$script" close "$old" > /dev/null
-if grep -q 'session:4' "$REX_SESSIONS"; then fail "moved old empty session survived"; fi
+last="$(start_task)"
+grep -q '^session:1 window:3 ' "$REX_ROWS" || fail "empty leaders not reused"
+"$script" close "$last" > /dev/null
+grep -q '^session:1 leaders$' "$REX_SESSIONS" || fail "close ended leaders"
+sed '/ leaders$/d' "$REX_SESSIONS" > "$tmp/without"
+command mv "$tmp/without" "$REX_SESSIONS"
+maker="$(start_task)"
+grep -q '^session:4 leaders$' "$REX_SESSIONS" || fail "leaders not made again"
+"$script" close "$maker" > /dev/null
+[ "$(leaders)" = 1 ] || fail "closing its maker ended leaders"
+
+sed '/ leaders$/d' "$REX_SESSIONS" > "$tmp/without"
+command mv "$tmp/without" "$REX_SESSIONS"
+FAKE_LS_DELAY=0.5 start_task > "$tmp/one" & one=$!
+FAKE_LS_DELAY=0.5 start_task > "$tmp/two" & two=$!
+wait "$one" && wait "$two" || fail "simultaneous starts failed"
+[ "$(leaders)" = 1 ] || fail "simultaneous starts made $(leaders) leaders sessions"
+[ "$(grep -c '^session:5 ' "$REX_ROWS")" = 2 ] || fail "simultaneous leads are not together"
+"$script" close "$(cat "$tmp/one")" > /dev/null
+"$script" close "$(cat "$tmp/two")" > /dev/null
+
+# Leads recorded with a session of their own can still be closed.
+old_lead() {
+    mkdir -p "$MUSE_TASK_STATE/lead-$1"
+    echo repo=fixture > "$MUSE_TASK_STATE/lead-$1/meta"
+    printf '{"session_id":"session:%s","initial_windows":[{"window_id":"window:%s","block_ids":["block:%s"]}]}\n' "$1" "$1" "$1" \
+        > "$MUSE_TASK_STATE/lead-$1/launch.json"
+    echo "session:$1 lead-$1" >> "$REX_SESSIONS"
+    echo "$2 window:$1 block:$1" >> "$REX_ROWS"
+}
+old_lead own session:own
+"$script" close lead-own > /dev/null
+if grep -q 'session:own' "$REX_SESSIONS"; then fail "empty old session survived"; fi
+old_lead gone session:parent
+"$script" close lead-gone > /dev/null
+if grep -q 'session:gone' "$REX_SESSIONS"; then fail "moved old empty session survived"; fi
 grep -q 'block:parent' "$REX_ROWS" || fail "parent removed"
-old="$(start_task)"
-echo 'session:5 window:parent2 block:parent2' >> "$REX_ROWS"
-"$script" close "$old" > /dev/null
-grep -q 'session:5' "$REX_SESSIONS" || fail "occupied old session killed"
+old_lead busy session:busy
+echo 'session:busy window:parent2 block:parent2' >> "$REX_ROWS"
+"$script" close lead-busy > /dev/null 2>&1
+grep -q 'session:busy' "$REX_SESSIONS" || fail "occupied old session killed"
+
 echo block:parent > "$MUSE_TASK_STATE/parent"
 first="$(start_task)"; second="$(start_task)"
-sed 's/window:7 block:7/window:6 block:7/' "$REX_ROWS" > "$tmp/moved"
+window_of() { jq -r .window_id "$MUSE_TASK_STATE/$1/launch.json"; }
+sed "s/$(window_of "$second") /$(window_of "$first") /" "$REX_ROWS" > "$tmp/moved"
 command mv "$tmp/moved" "$REX_ROWS"
 command cp "$REX_ROWS" "$tmp/before"
 if "$script" close "$first" > /dev/null 2>&1; then fail "shared lead window closed"; fi
