@@ -164,6 +164,76 @@ done
 [ "$(ls "$tmp/state" | wc -l)" = "$before" ] || fail "broken config left a task behind"
 command rm "$MUSE_TASK_CONFIG"
 
+# Text asonas types to the lead is told apart from what start and say sent.
+cat > "$tmp/bin/fake-yarukoto" <<'EOF'
+#!/bin/bash
+[ -z "${FAKE_NO_ITEM:-}" ] || { echo 'no open item' >&2; exit 1; }
+printf '%s\n' "$@" > "$FAKE_NOTE"
+EOF
+chmod +x "$tmp/bin/fake-yarukoto"
+export MUSE_TASK_YARUKOTO="$tmp/bin/fake-yarukoto" FAKE_NOTE="$tmp/note"
+: > "$tmp/rex.log"
+lead="$("$script" start widget "$(printf 'First line\nsecond  line')" | sed -n 's/^name: //p')"
+lead_dir="$tmp/state/$lead"
+settings="$(tr '\0' '\n' < "$tmp/rex.log" | grep -a '^{"hooks"')"
+prompt="$(tr '\0' '\n' < "$tmp/rex.log" | sed -n '/^Read .*SKILL.md and act/,$p')"
+# Runs the command that the lead's session was given for the event.
+hook() {
+    local command; command="$(printf '%s' "$settings" | jq -r --arg e "$1" '.hooks[$e][0].hooks[0].command')"
+    jq -nc --arg e "$1" --arg p "$2" --argjson active "${3:-false}" \
+        '{hook_event_name: $e, prompt: $p, stop_hook_active: $active}' | sh -c "$command"
+}
+marked() { [ -e "$lead_dir/direct" ]; }
+relayed="$(printf 'Use option B\nthen test')"
+"$script" say "$lead" "$relayed" > /dev/null || fail "multi-line say"
+for text in "$prompt" "[muse-task] say: $relayed" "$(printf '[muse-task] say: Use option B\r\n  then test ')" \
+    '<task-notification> <task-id>x</task-id>' '<agent-message from="x"> done' '  '; do
+    [ -z "$(hook UserPromptSubmit "$text")" ] || fail "prompt hook wrote output"
+    if marked; then fail "not from asonas, but marked: $text"; fi
+done
+[ -z "$(hook Stop "")" ] || fail "asked for a record without a direct talk"
+
+for text in 'Use option C' '<div>is broken' '[muse-task] say: never sent'; do
+    hook UserPromptSubmit "$text"
+    marked || fail "direct text not noticed: $text"
+    "$script" ls --json | jq -e --arg n "$lead" '.[] | select(.name == $n) | .unrecorded_talk' > /dev/null || fail "ls hides the talk"
+    [ -z "$(hook Stop "" true)" ] || fail "asked again within a stop hook's own turn"
+    hook Stop "" | jq -e --arg n "$lead" '.decision == "block" and (.reason | contains($n))' > /dev/null || fail "no reminder: $text"
+    for _ in 1 2 3; do [ -z "$(hook Stop "")" ] || fail "reminded more than once: $text"; done
+    "$script" report "$lead" --doing "x" --talk none > /dev/null || fail "talk none"
+    if marked; then fail "answer did not clear the mark"; fi
+done
+[ ! -e "$FAKE_NOTE" ] || fail "none was recorded"
+
+# Recording works while the lead is taken, and the item's note tells the parent.
+"$script" take "$lead" > /dev/null
+"$script" inbox > /dev/null
+hook UserPromptSubmit 'Use option C'
+"$script" report "$lead" --doing "x" > /dev/null
+marked || fail "a plain report cleared the mark"
+"$script" report "$lead" --doing "x" --talk "$(printf 'C に決定\n理由')" > /dev/null || fail "record talk"
+[ "$(cat "$FAKE_NOTE")" = "$(printf 'note\n--lead\n%s\nasonas と直接の会話（%s）: C に決定\n理由' "$lead" "$lead")" ] || fail "note arguments"
+[ -z "$(hook Stop "")" ] || fail "asked after recording"
+[ ! -e "$lead_dir/talk.md" ] || fail "recorded twice"
+FAKE_NO_ITEM=1 "$script" report "$lead" --doing "x" --talk "D に決定" > /dev/null 2>&1 || fail "record without an item"
+grep -q 'D に決定' "$lead_dir/talk.md" || fail "decision lost without an item"
+[ "$("$script" inbox)" = "[muse-task] $lead talked with asonas: $lead_dir/talk.md" ] || fail "parent not told while taken"
+for bad in '' "$(printf '1\n2\n3\n4')"; do
+    if "$script" report "$lead" --doing "x" --talk "$bad" > /dev/null 2>&1; then fail "accepted talk: $bad"; fi
+done
+"$script" release "$lead" > /dev/null
+
+# A failing hook never holds the lead up.
+sh -c "$(printf '%s' "$settings" | jq -r '.hooks.Stop[0].hooks[0].command')" < /dev/null > "$tmp/out" || fail "hook failed on empty input"
+[ ! -s "$tmp/out" ] || fail "hook wrote output on empty input"
+hook UserPromptSubmit 'Use option E'
+chmod 400 "$lead_dir/direct"
+[ -z "$(hook Stop "")" ] || fail "asked although it could not remember asking"
+command mv "$lead_dir" "$lead_dir.gone"
+[ -z "$(hook Stop "")" ] || fail "hook spoke without a task folder"
+command mv "$lead_dir.gone" "$lead_dir"
+command rm -rf "$lead_dir"
+
 run_body='RUN-RESULT-BODY'
 out="$(FAKE_RESULT_BODY="$run_body" "$script" run widget "Run done")" \
     || fail "run done failed"

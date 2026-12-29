@@ -39,6 +39,20 @@ class YarukotoTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
+  def test_note_by_lead_reaches_its_open_items_only
+    mine, other, finished = %w[mine other finished].map { |title| add(title) }
+    run_yk('set', mine, 'status=doing', 'lead=lead-a')
+    run_yk('set', other, 'status=doing', 'lead=lead-b')
+    run_yk('set', finished, 'status=done', 'lead=lead-a')
+
+    _, err, code = run_yk('note', '--lead', 'lead-a', "B に決定\n理由", env: AGENT)
+    assert_equal 0, code, err
+    assert_match(/ agent: B に決定\n  理由$/, item(mine)[1])
+    [other, finished].each { |id| refute_includes item(id)[1], 'B に決定' }
+
+    ['lead-none', ''].each { |name| refute_equal 0, run_yk('note', '--lead', name, 'x')[2] }
+  end
+
   def run_yk(*args, env: {}, stdin: '')
     out, err, status = Open3.capture3(@env.merge(env), SCRIPT, *args, stdin_data: stdin)
     [out, err, status.exitstatus]

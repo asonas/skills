@@ -495,12 +495,24 @@ module Yarukoto
 
   def note(argv)
     opts = {}
-    rest = OptionParser.new { |o| o.on('--from SOURCE') { |v| opts[:from] = v } }.parse(argv)
-    raise Error, 'note needs an id and one text' unless rest.size == 2 && !rest[1].strip.empty?
+    rest = OptionParser.new do |o|
+      o.on('--from SOURCE') { |v| opts[:from] = v }
+      o.on('--lead NAME') { |v| opts[:lead] = v }
+    end.parse(argv)
+    ids = opts[:lead] ? items_of_lead(opts[:lead]) : rest.shift(1)
+    raise Error, 'note needs an id (or --lead) and one text' unless rest.size == 1 && !rest[0].strip.empty?
+    raise Error, "no open item for lead #{opts[:lead]}" if ids.empty?
 
-    id, text = rest
     from = source(opts[:from])
-    record_note(id, text, from)
+    ids.each { |id| record_note(id, rest[0], from) }
+  end
+
+  # A lead does not know its item; the parent records the lead on the item.
+  def items_of_lead(name)
+    Dir.glob(File.join(store_dir, 'yk-*.md')).sort.filter_map do |path|
+      data, = parse(File.read(path))
+      File.basename(path, '.md') if !name.empty? && data['lead'] == name && !%w[done dropped].include?(data['status'])
+    end
   end
 
   def append_note(body, text, from)
@@ -1571,7 +1583,8 @@ module Yarukoto
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto snooze <id> [--at WHEN] [--mail QUERY] [--calendar QUERY] [--slack URL_OR_QUERY] [--note TEXT]
-      yarukoto note [--from SOURCE] <id> <text>
+      yarukoto note [--from SOURCE] <id>|--lead NAME <text>
+                                         --lead notes the open items that NAME works on
       yarukoto parent [--area A] [--claim]  fails unless this machine runs oyakata
       yarukoto things-sync [--dry-run] [--area A]  sync owned tasks in this machine's areas
       yarukoto watch [--dry-run] [--area A] [--anytime]  check external changes on weekdays 9:00–20:00

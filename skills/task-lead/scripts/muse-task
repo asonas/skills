@@ -23,7 +23,7 @@ Usage:
   muse-task result <name>             Print the result file, or the screen if none yet
   muse-task screen <name>             Print the lead's screen and scrollback
   muse-task notify <name>             Tell the parent the lead finished
-  muse-task report <name> --doing TEXT [--needs TEXT]
+  muse-task report <name> --doing TEXT [--needs TEXT] [--talk TEXT|none]
                                       Record what the lead is doing and what it waits for
   muse-task say <name> <text>         Send an answer or instruction to the lead
   muse-task trust <name>              Answer "Yes" to Claude's folder-trust dialog (after asonas approves)
@@ -43,6 +43,11 @@ Who writes the code is set per machine in ~/.config/muse-task/config.json
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
 Keep a lead that opened a pull request until the request is merged or closed.
 --needs names who has to act: "asonas: <what>" or "<person>: <what>".
+--talk records what asonas decided with the lead directly, in 1 to 3 lines: as
+a note on the lead's open yarukoto item, or in talk.md in its task folder when
+it has none. The parent is told even while the lead is taken. "none" means that
+nothing needs recording. start gives each lead hooks that notice text sent by
+neither start nor say, and ask for --talk once if the lead stops without it.
 While a lead is taken, say and trust fail, close fails until its terminal has
 ended, and notify sends nothing.
 The parent reads an inbox because text sent to its pane would be joined to,
@@ -84,6 +89,19 @@ coder() {
     esac
 }
 
+# Whitespace is ignored because a terminal may change it on the way.
+text_id() { printf '%s' "$1" | LC_ALL=C tr -d ' \t\r\n' | shasum -a 256 | cut -d' ' -f1; }
+
+# Only the lead's own session gets these hooks. The plugin folder a lead
+# started from may be gone after an update, and no failure may stop the lead.
+hook_settings() {
+    local command
+    command="$(printf 's=%q; [ -x "$s" ] || s=muse-task; "$s" hook %q 2>/dev/null || true' \
+        "$SKILL_DIR/scripts/muse-task" "$1")"
+    jq -nc --arg c "$command" '[{hooks: [{type: "command", command: $c, timeout: 10}]}] as $h
+        | {hooks: {UserPromptSubmit: $h, Stop: $h}}'
+}
+
 parse_title() {
     TITLE="" HAS_TITLE=0 ARGS=()
     while [ $# -gt 0 ]; do
@@ -102,7 +120,7 @@ cmd_start() {
     parse_title "$@"
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || { usage >&2; exit 2; }
-    local repo base name dir result prompt out stamp suffix attempt base_limit label parent code=3 coder coder_line
+    local repo base name dir result prompt out stamp suffix attempt base_limit label parent code=3 coder coder_line settings
     repo="$(resolve_repo "$1")"
     coder="$(coder)" || exit $?
     coder_line="Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}"
@@ -136,16 +154,19 @@ ${coder_line}
 Task:
 $2"
 
+    text_id "$prompt" > "$dir/sent"
+    settings="$(hook_settings "$dir")"
+
     parent="$(parent_block)"
     if [ -n "$parent" ]; then
         code=0
         out="$(rex window new -s "$parent" "$label" -c "$repo" --focus=false --json \
-            -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" "$prompt")" || code=$?
+            -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" --settings "$settings" "$prompt")" || code=$?
     fi
     case "$code" in
         0) ;;
         3) out="$(rex new "$name" --window "$label" -c "$repo" --json \
-               -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" "$prompt")" \
+               -- /usr/bin/env "PATH=$PATH" claude --permission-mode auto -n "$label" --settings "$settings" "$prompt")" \
                || { command rm -rf "$dir"; die "rex new failed: $out"; } ;;
         *) command rm -rf "$dir"; die "rex window new failed: $out" ;;
     esac
@@ -221,9 +242,10 @@ list_tasks() {
         fi
         [ "$state" != unreachable ] || die "cannot reach Rex, so lead states are unknown"
         jq -nc --arg title "$title" --arg name "$name" --arg state "$state" --arg result "$result" --arg repo "$repo" \
+            --arg talk "$([ -e "$d/direct" ] && echo unrecorded || true)" \
             --arg taken "$taken" --arg started "$(sed -n 's/^started=//p' "$d/meta")" --arg status "$(cat "$d/status.json" 2>/dev/null || true)" \
             '($status | try fromjson catch null | if type == "object" then . else {} end) as $s
-             | {name: $name, state: $state, result: $result, repo: $repo, started: $started, taken: ($taken == "taken"),
+             | {name: $name, state: $state, result: $result, repo: $repo, started: $started, taken: ($taken == "taken"), unrecorded_talk: ($talk != ""),
                 title: (if $title == "" then null else $title end), doing: $s.doing, needs: $s.needs, updated_at: $s.updated_at}' \
             || die "cannot list $name"
     done
@@ -244,13 +266,17 @@ cmd_ls() {
 
 cmd_report() {
     [ $# -ge 1 ] || { usage >&2; exit 2; }
-    local name="$1" doing="" needs="" d tmp
+    local name="$1" doing="" needs="" talk="" d tmp
     shift
     while [ $# -gt 0 ]; do
         [ $# -ge 2 ] || { usage >&2; exit 2; }
         case "$1" in
             --doing) doing="$2" ;;
             --needs) needs="$2" ;;
+            --talk)
+                talk="$(printf '%s' "$2" | tr -d '\r')"
+                [[ "$talk" =~ [^[:space:]] ]] && [ "$(printf '%s\n' "$talk" | wc -l)" -le 3 ] \
+                    || die "--talk takes 1 to 3 lines, or none" ;;
             *) usage >&2; exit 2 ;;
         esac
         shift 2
@@ -262,7 +288,45 @@ cmd_report() {
         'def line: gsub("[\r\n]+"; " ");
          {updated_at: $at, doing: ($doing | line), needs: ($needs | line)}' > "$tmp"
     mv -f "$tmp" "$d/status.json"
+    [ -z "$talk" ] || [ "$talk" = none ] || record_talk "$name" "$d" "$talk"
+    [ -z "$talk" ] || command rm -f "$d/direct"
     echo "reported $name"
+}
+
+# yarukoto tells the parent about the note itself. Whatever goes wrong there,
+# the decision must not be lost, so the task folder takes it instead.
+record_talk() {
+    local yarukoto="${MUSE_TASK_YARUKOTO:-$SKILL_DIR/../yarukoto/scripts/yarukoto}"
+    if "$yarukoto" note --lead "$1" "asonas と直接の会話（$1）: $3"; then return; fi
+    printf -- '- %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$3" >> "$2/talk.md"
+    echo "recorded in $2/talk.md"
+    cmd_tell "[muse-task] $1 talked with asonas: $2/talk.md"
+}
+
+# Runs in the lead's session with the hook input on stdin.
+cmd_hook() {
+    [ $# -eq 1 ] && [ -f "$1/meta" ] || return 0
+    local input event prompt mark="$1/direct"
+    input="$(cat)"
+    event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty')"
+    case "$event" in
+        UserPromptSubmit)
+            prompt="$(printf '%s' "$input" | jq -r '.prompt // empty')"
+            # Claude Code submits its own notices, such as <task-notification>, as prompts too.
+            [[ "$prompt" =~ ^[[:space:]]*\<[a-z]+-[a-z-]+[[:space:]\>] ]] && return 0
+            [[ "$prompt" =~ [^[:space:]] ]] || return 0
+            grep -Fxq -e "$(text_id "$prompt")" "$1/sent" && return 0
+            echo pending > "$mark" ;;
+        Stop)
+            [ "$(cat "$mark" 2>/dev/null)" = pending ] || return 0
+            [ "$(printf '%s' "$input" | jq -r '.stop_hook_active // false')" = false ] || return 0
+            # Written before asking: if this fails, the lead is not asked at all rather than forever.
+            echo asked > "$mark" || return 0
+            jq -nc --arg name "$(basename "$1")" '{decision: "block", reason:
+                ("asonas がこの端末で直接書いた内容の記録がまだありません。依頼の変更、決まった事、成果物の変化があれば、"
+                 + "muse-task report \($name) --doing \"<今していること>\" --talk \"<1〜3 行>\" で記録してください。"
+                 + "雑談や質問だけなら --talk none を付けてください。この確認は 1 回だけです。")}' ;;
+    esac
 }
 
 cmd_take() {
@@ -430,6 +494,7 @@ cmd_say() {
         *) die "$1 is $state and cannot take text; see muse-task result $1" ;;
     esac
     block="$(block_of "$1")"
+    text_id "[muse-task] say: $2" >> "$STATE_DIR/$1/sent"
     # The prefix tells a relayed answer apart from asonas typing there.
     rex send -s "$block" -b "$block" "[muse-task] say: $2" > /dev/null
     rex send-key -s "$block" -b "$block" enter > /dev/null
@@ -549,6 +614,7 @@ case "${1:-}" in
             task_dir "$1" > /dev/null; screen "$1" || die "$1 has no screen; it is $(status_of "$1")" ;;
     notify) shift; cmd_notify "$@" ;;
     report) shift; cmd_report "$@" ;;
+    hook) shift; cmd_hook "$@" ;;
     say) shift; cmd_say "$@" ;;
     trust) shift; cmd_trust "$@" ;;
     close) shift; cmd_close "$@" ;;

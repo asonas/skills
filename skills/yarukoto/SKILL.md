@@ -14,6 +14,7 @@ Vault は Obsidian Sync で asonas のどのマシンにも届くので、どの
 asonas が仕事か個人かを言った時だけ、`--area` で指定する。
 
 追加、状態の変更、やりとりの記録は、必ず `yarukoto` コマンドで行う。
+`yarukoto note --lead <リード>` は、そのリードが担当する開いた項目のやりとりに書く。リードは `muse-task report --talk` を通して使う。
 ID、frontmatter の形式、同時に書く時のロック、エージェントからの追加を提案にする規則は、このスクリプトが持っている。
 項目のファイルを直接編集しない。使い方は `yarukoto --help` で確かめる。
 
