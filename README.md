@@ -58,6 +58,7 @@ task-lead --muse-task notify--> oyakata --> results written back to the item
 - `yarukoto` and `muse-task` are called by these short names, from skills and from shells outside the plugin such as Muse over SSH. `mise run agents:update` writes both to `~/.local/bin`; they run the installed plugin. On a machine without that task, link the scripts from this clone, for example `ln -s ~/ghq/github.com/asonas/skills/skills/yarukoto/scripts/yarukoto ~/.local/bin/yarukoto`.
 - `meet-notes-sync` saves Google Meet "Notes by Gemini" documents into the Vault from a weekday LaunchAgent, archives the mails it saved, and adds proposals for asonas's own follow-ups. Proposals start as `proposed` like any agent addition.
 - `people-graph` writes one Vault note per coworker, team and recurring meeting from Calendar, Slack and esa on weekday mornings, linked so Obsidian's Graph View shows asonas's work relationships. It writes only facts and never touches text outside its generated block.
+- `agent-light` shows on a blink(1) USB light when an agent in Rex waits for permission or an answer, when a lead or another agent finishes, and when the parent reads its inbox. It only reads: Rex reports the agent states, and `muse-task inbox` touches `inbox.read`. Try it with `agent-light demo`. See the [skill](skills/agent-light/SKILL.md) for colors and installation.
 
 The decision records behind this setup are private and live in the Vault.
 
@@ -75,6 +76,7 @@ Skills may contain personal workflow conventions, but must not contain conversat
 mise exec -- ruby test/apple_interface_guidelines_scripts_test.rb
 bash test/apple_interface_guidelines_skill_test.sh
 bash test/task_lead_muse_task_test.sh
+mise exec -- ruby test/agent_light_test.rb
 mise exec -- ruby test/vault_state_test.rb
 mise exec -- ruby test/meet_notes_sync_test.rb
 mise exec -- ruby test/yarukoto_test.rb
