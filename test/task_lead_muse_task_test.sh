@@ -395,6 +395,16 @@ row '.doing == "waiting" and .needs == "asonas: pick A or B"' || fail "report wi
 if "$script" report "$task" --doing "   " 2> /dev/null; then fail "blank doing accepted"; fi
 if "$script" report "$task" --needs "asonas: x" 2> /dev/null; then fail "report without doing accepted"; fi
 row '.doing == "waiting"' || fail "rejected report changed the status"
+for reason in ci review; do
+    "$script" report "$task" --doing "waiting" --waiting "$reason" > /dev/null || fail "report waiting for $reason"
+    row ".waiting == \"$reason\"" || fail "waiting for $reason not listed"
+done
+for bad in "" asonas; do
+    if "$script" report "$task" --doing "x" --waiting "$bad" 2> /dev/null; then fail "accepted waiting: $bad"; fi
+done
+row '.doing == "waiting" and .waiting == "review"' || fail "rejected waiting changed the status"
+"$script" report "$task" --doing "fixing" > /dev/null
+row '.doing == "fixing" and .waiting == ""' || fail "a plain report kept the waiting mark"
 for broken in '{broken' '' '[1]'; do
     printf '%s' "$broken" > "$MUSE_TASK_STATE/$task/status.json"
     row '.name == $name and .doing == null and .updated_at == null' || fail "corrupt status: $broken"

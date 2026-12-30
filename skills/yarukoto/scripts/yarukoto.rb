@@ -48,6 +48,8 @@ module Yarukoto
   ANSWERERS = %w[asonas muse talk].freeze
   GONE_STATES = %w[unlisted exited gone].freeze
   LEAD_STALE_AFTER = 2 * 60 * 60
+  # A lead waiting for CI or a review reports at least every half hour.
+  LEAD_WAIT_BROKEN_AFTER = 60 * 60
   WAITING_STALE_AFTER = 3 * 24 * 60 * 60
 
   class Error < StandardError; end
@@ -1351,6 +1353,11 @@ module Yarukoto
       lead && lead['taken']
     end
 
+    # A lead stopped by an error or a dialog needs someone now, so it does not count.
+    def waiting?
+      %w[idle done].include?(state) && %w[ci review].include?(lead['waiting'])
+    end
+
     def lead_summary
       "lead #{lead_name} is #{state}#{", result #{lead['result']}" if lead}"
     end
@@ -1361,9 +1368,13 @@ module Yarukoto
     'doing' => {
       'no-lead' => ->(t) { 'no lead is recorded' if t.lead_name.empty? },
       'lead-gone' => ->(t) { t.lead_summary if GONE_STATES.include?(t.state) },
-      # Catches a lead whose finish notice never arrived.
+      # Catches a lead whose finish notice never arrived, or whose wait broke.
       'lead-stopped' => lambda do |t|
-        t.lead_summary if t.state && !t.taken? && !(GONE_STATES + %w[working starting]).include?(t.state)
+        next if t.state.nil? || t.taken? || (GONE_STATES + %w[working starting]).include?(t.state)
+        next t.lead_summary unless t.waiting?
+
+        reported = t.lead['updated_at']
+        "#{t.lead_summary}, waiting for #{t.lead['waiting']} but last reported #{reported}" if t.older?(reported, LEAD_WAIT_BROKEN_AFTER)
       end,
       'lead-stale' => lambda do |t|
         next unless %w[working starting].include?(t.state) && !t.taken?
@@ -1609,6 +1620,7 @@ module Yarukoto
     flags and asks cover the items of this machine's areas and are tab-separated.
     flags: flag, id, title, detail. Flags are no-lead, lead-gone, lead-stopped,
     lead-stale, answered, waiting-stale, concluded and duplicate.
+    lead-stopped leaves out a lead that reported --waiting within the last hour.
     concluded means an unreceived confirmed conclusion.
     asks: number, id, title, question, lead (only for a lead's question), then
     "proposals: K" for all proposed items. Only proposals with a question from

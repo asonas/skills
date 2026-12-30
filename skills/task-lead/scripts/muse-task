@@ -24,7 +24,7 @@ Usage:
   muse-task result <name>             Print the result file, or the screen if none yet
   muse-task screen <name>             Print the lead's screen and scrollback
   muse-task notify <name>             Tell the parent the lead finished
-  muse-task report <name> --doing TEXT [--needs TEXT] [--talk TEXT|none]
+  muse-task report <name> --doing TEXT [--needs TEXT] [--waiting ci|review] [--talk TEXT|none]
                                       Record what the lead is doing and what it waits for
   muse-task say <name> <text>         Send an answer or instruction to the lead
   muse-task trust <name>              Answer "Yes" to Claude's folder-trust dialog (after asonas approves)
@@ -45,6 +45,9 @@ Who writes the code is set per machine in ~/.config/muse-task/config.json
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
 Keep a lead that opened a pull request until the request is merged or closed.
 --needs names who has to act: "asonas: <what>" or "<person>: <what>".
+--waiting says that the lead ends its turn until CI or a review wakes it. The
+parent then hears of it only if no report follows within an hour.
+A report without --needs or --waiting clears that mark.
 --talk records what asonas decided with the lead directly, in 1 to 3 lines: as
 a note on the lead's open yarukoto item, or in talk.md in its task folder when
 it has none. The parent is told even while the lead is taken. "none" means that
@@ -264,7 +267,7 @@ list_tasks() {
             --arg taken "$taken" --arg started "$(sed -n 's/^started=//p' "$d/meta")" --arg status "$(cat "$d/status.json" 2>/dev/null || true)" \
             '($status | try fromjson catch null | if type == "object" then . else {} end) as $s
              | {name: $name, state: $state, result: $result, repo: $repo, started: $started, taken: ($taken == "taken"), unrecorded_talk: ($talk != ""),
-                title: (if $title == "" then null else $title end), doing: $s.doing, needs: $s.needs, updated_at: $s.updated_at}' \
+                title: (if $title == "" then null else $title end), doing: $s.doing, needs: $s.needs, waiting: $s.waiting, updated_at: $s.updated_at}' \
             || die "cannot list $name"
     done
 }
@@ -284,13 +287,15 @@ cmd_ls() {
 
 cmd_report() {
     [ $# -ge 1 ] || { usage >&2; exit 2; }
-    local name="$1" doing="" needs="" talk="" d tmp
+    local name="$1" doing="" needs="" waiting="" talk="" d tmp
     shift
     while [ $# -gt 0 ]; do
         [ $# -ge 2 ] || { usage >&2; exit 2; }
         case "$1" in
             --doing) doing="$2" ;;
             --needs) needs="$2" ;;
+            --waiting)
+                case "$2" in ci|review) waiting="$2" ;; *) die "--waiting takes ci or review" ;; esac ;;
             --talk)
                 talk="$(printf '%s' "$2" | tr -d '\r')"
                 [[ "$talk" =~ [^[:space:]] ]] && [ "$(printf '%s\n' "$talk" | wc -l)" -le 3 ] \
@@ -302,9 +307,9 @@ cmd_report() {
     [[ "$doing" =~ [^[:space:]] ]] || die "report needs --doing TEXT"
     d="$(task_dir "$name")"
     tmp="$d/.status.json.$$"
-    jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg doing "$doing" --arg needs "$needs" \
+    jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg doing "$doing" --arg needs "$needs" --arg waiting "$waiting" \
         'def line: gsub("[\r\n]+"; " ");
-         {updated_at: $at, doing: ($doing | line), needs: ($needs | line)}' > "$tmp"
+         {updated_at: $at, doing: ($doing | line), needs: ($needs | line), waiting: $waiting}' > "$tmp"
     mv -f "$tmp" "$d/status.json"
     [ -z "$talk" ] || [ "$talk" = none ] || record_talk "$name" "$d" "$talk"
     [ -z "$talk" ] || command rm -f "$d/direct"

@@ -73,9 +73,9 @@ class YarukotoFlagsTest < Minitest::Test
     FileUtils.chmod(0o755, path)
   end
 
-  def lead(name, state: 'working', taken: false, result: 'no-result', needs: nil, updated_at: RECENT, started: RECENT)
+  def lead(name, state: 'working', taken: false, result: 'no-result', needs: nil, waiting: nil, updated_at: RECENT, started: RECENT)
     { name: name, state: state, result: result, repo: '/repo', started: started, taken: taken,
-      doing: updated_at && 'work', needs: needs, updated_at: updated_at }
+      doing: updated_at && 'work', needs: needs, waiting: waiting, updated_at: updated_at }
   end
 
   def leads(*rows)
@@ -242,6 +242,7 @@ class YarukotoFlagsTest < Minitest::Test
   end
 
   SCRIPT = File.expand_path('../skills/yarukoto/scripts/yarukoto.rb', __dir__)
+  REAL_MUSE_TASK = File.expand_path('../skills/task-lead/scripts/muse-task', __dir__)
   NOW = '2026-12-10T12:00:00+09:00'
   RECENT = '2026-12-10T11:00:00+09:00'
 
@@ -343,6 +344,20 @@ class YarukotoFlagsTest < Minitest::Test
     [starting, unreported, habit].each { |id| refute found.key?(id) }
     stopped = flags.find { |row| row[1] == idle }
     assert_equal ['lead-stopped', idle, 'item 4', 'lead lead-idle is idle, result done'], stopped
+  end
+
+  def test_lead_waiting_for_ci_or_review_is_stopped_only_once_its_wait_breaks
+    waits = %w[idle done].product(%w[ci review]).map { |state, waiting| lead("lead-#{state}-#{waiting}", state: state, waiting: waiting) }
+    waits.each { |row| item('doing', lead: row[:name]) }
+    # These need someone now, whatever the lead was waiting for.
+    asking = item('doing', lead: 'lead-asking')
+    failed = item('doing', lead: 'lead-failed')
+    broken = item('doing', lead: 'lead-broken')
+    leads(*waits, lead('lead-asking', state: 'blocked', waiting: 'ci'), lead('lead-failed', state: 'error', waiting: 'ci'),
+          lead('lead-broken', state: 'idle', waiting: 'ci', updated_at: '2026-12-10T10:59:59+09:00'))
+    assert_equal({ asking => ['lead-stopped'], failed => ['lead-stopped'], broken => ['lead-stopped'] }, flagged)
+    assert_equal 'lead lead-broken is idle, result no-result, waiting for ci but last reported 2026-12-10T10:59:59+09:00',
+                 flags.find { |row| row[1] == broken }.last
   end
 
   def test_taken_lead_is_not_stopped_or_stale_but_can_be_gone
@@ -495,5 +510,8 @@ class YarukotoFlagsTest < Minitest::Test
     env = { 'YARUKOTO_MUSE_TASK' => nil }
     assert_equal({ id => ['lead-stopped'] }, flagged(env: env))
     assert_equal [['1', id, 'item 1', 'ok?', 'lead-real']], asks(env: env)
+    out, status = Open3.capture2e(@env, REAL_MUSE_TASK, 'report', 'lead-real', '--doing', 'x', '--waiting', 'ci')
+    assert status.success?, out
+    assert_empty flagged(env: env.merge('YARUKOTO_NOW' => Time.now.iso8601))
   end
 end

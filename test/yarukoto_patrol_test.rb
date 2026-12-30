@@ -171,6 +171,20 @@ class YarukotoPatrolTest < Minitest::Test
     assert_equal 2, sent.size
   end
 
+  def test_a_lead_waiting_for_ci_wakes_the_parent_each_time_its_wait_breaks
+    item(1, 'doing', lead: 'one')
+    waiting = { name: 'one', state: 'idle', waiting: 'ci', updated_at: RECENT }
+    leads(waiting)
+    patrol
+    assert_empty sent
+    2.times { patrol(env: { 'YARUKOTO_NOW' => '2026-12-10T13:00:00+09:00' }) }
+    assert_equal 1, sent.size
+    # No patrol ran while the second wait was fresh, for example during sleep.
+    leads(waiting.merge(updated_at: '2026-12-10T13:10:00+09:00'))
+    2.times { patrol(env: { 'YARUKOTO_NOW' => '2026-12-10T15:00:00+09:00' }) }
+    assert_equal 2, sent.size
+  end
+
   def test_delivery_failure_is_retried
     item(1, 'todo')
     patrol(env: { 'FAIL_TELL' => '1' }, success: false)

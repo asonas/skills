@@ -92,7 +92,8 @@ asonas は親方を通さずにリードと話すことがあるので、覚え�
 
 - `no-lead`、`lead-gone`: やりとりと、残っていれば結果ファイルを読み、終わっていれば `doing` のタスクの `done` と同じに確かめて閉じ、
   続きが要れば `todo` に戻す。asonas 本人が進めている作業に見えれば、`owner: asonas` を付けてよいか聞く。
-- `lead-stopped`: 完了通知が届かなかったリード。`muse-task ls --json` の `doing` が CI やレビューの待ちで、`updated_at` が 1 時間以内なら、そのまま待たせる。それより古ければ待ちが途切れているので、`muse-task say` で PR の今の状態を読んで待ち直すように頼む。CI の待ちでなければ、通知が届いた時と同じに扱う。
+- `lead-stopped`: 完了通知が届かないまま止まったリード。説明に `waiting for ci` か `waiting for review` があれば待ちが途切れているので、`muse-task say` で PR の今の状態を読んで待ち直すように頼む。無ければ、通知が届いた時と同じに扱う。
+  リードが `--waiting` を付け忘れた待ちもここに出る。`muse-task ls --json` の `doing` が CI やレビューの待ちなら、付けて報告し直すように頼む。
 - `lead-stale`: 長く報告が無いリード。結果ファイルと画面を確かめ、止まっていれば `muse-task say` で声をかける。
 - `concluded`: 旧版の相談で届いた記録。`yarukoto talk result <id>` で原文と訂正・取り消しを読み、未処理の回答を拾う。以前の許可は実行に使わない。
 - `answered`: 答えが届いた項目。下の `waiting` のタスクの手順で再開する。
@@ -112,7 +113,7 @@ asonas は親方を通さずにリードと話すことがあるので、覚え�
     main に直接入れるリポジトリなら「手元の commit まで」。リードの auto mode は、push と PR の作成がタスクに明記されているかを見る。
     起動したら `status=doing lead=<リード>` にし、何を任せたかをやりとりに書く。
   - リポジトリや完了条件が決められなければ、asonas に聞く。
-- `doing` のタスク（`owner: asonas` を除く）: リードが止まっていたら（完了通知、または `muse-task ls` の状態で分かる）、結果ファイルを読んで次のように記録する。
+- `doing` のタスク（`owner: asonas` を除く）: リードが止まっていたら（完了通知か `lead-stopped` で分かる。CI やレビューを待つリードも `muse-task ls` では止まって見える）、結果ファイルを読んで次のように記録する。
   - `done`: 結果ファイルにある commit と差分が実在するかを自分で確かめ、要約と証拠をやりとりに書く。PR があれば、下の「PR を asonas に見せる」に進む。PR が無く main への統合判断が残る場合は、下の「main へのマージを相談する」で聞く。判断が残っていなければ `done` にしてから `muse-task close` でリードを閉じる。
   - `needs-decision`: 判断の中身を asonas に聞く。
   - `blocked`: 止まった理由と、asonas にしてほしい事を書いて聞く。フォルダの信頼確認なら、asonas の承認後に `muse-task trust` で答える。
