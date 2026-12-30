@@ -7,7 +7,7 @@ module Yarukoto
   # updates Things, talks to leads or asks asonas for a decision.
   module Patrol
     NOTICE = '[yarukoto] patrol 親方の通常の巡回を1回行ってください。操作の承認ではありません。処理後は受信待ちに戻ってください。'
-    ALERT = 'display notification "未処理の通知があります。親方の端末で /asonas:oyakata を実行してください。" with title "親方の受信待ちを確認してください"'
+    ALERT = 'display notification "未処理の通知があります。親方の端末で、使っているスキル（/asonas:oyakata か /asonas:bantou）を呼び直してください。" with title "親方の受信待ちを確認してください"'
     module_function
 
     def run(argv)

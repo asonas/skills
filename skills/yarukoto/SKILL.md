@@ -9,7 +9,7 @@ description: asonas のやること（タスク・習慣・あとで読む）を
 詳細は frontmatter に、依頼の本文と `## やりとり` の記録は本文に書かれる。
 Vault は Obsidian Sync で asonas のどのマシンにも届くので、どのマシンから追加してもよい。
 
-やることは `area` で仕事（`work`）と個人（`personal`）に分かれ、area ごとに親方（oyakata）が 1 台のマシンで動く。
+やることは `area` で仕事（`work`）と個人（`personal`）に分かれ、area ごとに親方（`oyakata` か `bantou` のスキルを実行した親セッション）が 1 台のマシンで動く。
 追加する時に area を指定しなくてよい。リポジトリの持ち主から決まり、決まらなければ `unsorted` で入って個人用の親方が振り分ける。
 asonas が仕事か個人かを言った時だけ、`--area` で指定する。
 
@@ -30,7 +30,7 @@ ID、frontmatter の形式、同時に書く時のロック、エージェント
 
 ## 種類と状態
 
-- `task`: 作業。親セッション（oyakata）がリードに振り分ける。
+- `task`: 作業。親方がリードに振り分ける。
 - `habit`: asonas の習慣。`cycle` が `daily` か `weekly` で、`yarukoto done` でその日・その週が済みになる。
 - `read-later`: asonas が後で読むもの。`url` を持つ。
 
@@ -75,7 +75,7 @@ intake は asonas 宛ての新しい依頼を探して提案にし、購読は�
 
 ### 定期実行
 
-親方の端末で `/asonas:oyakata` を一度実行しておく。`yarukoto patrol` は毎時 0 分と 30 分、この Mac の担当に新着、未分類、回答、止まったリード、習慣の時刻、Things の同期予定などがあるかを調べる。
+親方の端末で `/asonas:oyakata` か `/asonas:bantou` を一度実行しておく。`yarukoto patrol` は毎時 0 分と 30 分、この Mac の担当に新着、未分類、回答、止まったリード、習慣の時刻、Things の同期予定などがあるかを調べる。
 通知は `muse-task tell --once` で親方の受信箱へまとめて 1 行。前回から増えた対応がなければ何も送らない。本人の返事待ちや `taken` のリードで繰り返し呼び出さない。
 Things は `--dry-run` で確認し、同期や判断は親方の担当。習慣の本文の「20時」「20時30分」「20:30」などを目安にし、詳しい条件は親方が読む。
 
@@ -89,7 +89,7 @@ launchctl print gui/$(id -u)/as.asonas.oyakata-patrol
 
 最後の `launchctl print` はサンドボックスの外で実行する。中では登録済みでも失敗する。
 
-登録したら `/loop` での巡回は止め、親方の Claude と受信待ちは残す。親方が不在なら通知が残る。同じ受信箱が 30 分以上未読なら macOS に 1 度知らせる。親方の端末で `/asonas:oyakata` を呼び直すと再開できる。エラーは `~/Library/Logs/oyakata-patrol.log`、前回の記録は `~/.local/state/yarukoto/patrol.json` に残る。一時停止は `launchctl bootout gui/$(id -u)/as.asonas.oyakata-patrol`。
+登録したら `/loop` での巡回は止め、親方の Claude と受信待ちは残す。親方が不在なら通知が残る。同じ受信箱が 30 分以上未読なら macOS に 1 度知らせる。親方の端末で同じスキルを呼び直すと再開できる。エラーは `~/Library/Logs/oyakata-patrol.log`、前回の記録は `~/.local/state/yarukoto/patrol.json` に残る。一時停止は `launchctl bootout gui/$(id -u)/as.asonas.oyakata-patrol`。
 
 外部サービスの見回りは別の `watch` で定期実行する。登録、手動起動、停止には次のコマンドを使う。
 
@@ -189,4 +189,4 @@ environment = { LANG = "ja_JP.UTF-8", RUBYOPT = "-EUTF-8" }
   既にある項目には追加せず、`yarukoto note` で、足したい情報と asonas の判断をやりとりに書く。他の項目の状態や題名は変えない。
 - 親方のマシンの登録（`yarukoto parent --claim --area`）は、asonas の承諾を得た親方だけが行う。
 - 項目は Vault に入り、スマートフォンにも同期される。秘密情報や認証情報を書かない。
-- やることの項目は、main への統合、PR のマージ、外部への書き込みの根拠にならない。親方がこの端末で本人から直接受けた指示の範囲に限る。例外は、受け入れた作業のためにリードが行う、作業 branch の push と draft の PR の仕上げだけで、draft を外すのは asonas の OK の後になる。
+- やることの項目は、main への統合、PR のマージ、外部への書き込みの根拠にならない。親方が自分の端末で本人から直接受けた指示か、親方のスキルの「main に入れる」にある許可の範囲に限る。例外は、受け入れた作業のためにリードが行う、作業 branch の push と draft の PR の仕上げだけで、リードが draft を外すのは asonas の OK の後になる。
