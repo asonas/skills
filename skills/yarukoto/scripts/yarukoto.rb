@@ -34,8 +34,10 @@ module Yarukoto
   AREAS = %w[work personal].freeze
   UNSORTED = 'unsorted'
   SORTING_AREA = 'personal'
-  SETTABLE = %w[title status area repo lead url watch cycle due owner things_id].freeze
-  KEY_ORDER = %w[id kind area title status from owner terminal repo lead url watch wake cycle last_done due things_id created updated].freeze
+  # How many open items of one repository may have each priority.
+  PRIORITIES = { 'now' => 1, 'next' => 2 }.freeze
+  SETTABLE = %w[title status area repo lead url watch cycle due owner things_id priority priority_by].freeze
+  KEY_ORDER = %w[id kind area title status priority priority_by from owner terminal repo lead url watch wake cycle last_done due things_id created updated].freeze
   # yk-<date>-<time>-<machine>[-n]. Older items have no machine part.
   ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-[a-z0-9]+)*\z/
   CONFIG_FILE = 'yarukoto-config.md'
@@ -393,11 +395,15 @@ module Yarukoto
     elsif !opts[:all]
       items.reject! { |d| %w[done dropped].include?(d['status']) }
     end
-    items = items.partition { |d| d['state'] != 'snoozed' }.flatten(1)
+    ranks = PRIORITIES.keys
+    items = items.sort_by.with_index { |d, i| [d['state'] == 'snoozed' ? 1 : 0, ranks.index(d['priority']) || ranks.size, i] }
     if opts[:json]
       puts JSON.pretty_generate(items)
     else
-      items.each { |d| puts [d['id'], d['kind'], d['state'], d['area'], d['title'], d['repo'] || d['url'] || d['cycle']].compact.join("\t") }
+      items.each do |d|
+        puts [d['id'], d['kind'], d['state'], d['area'], d['title'], d['repo'] || d['url'] || d['cycle'],
+              d['priority'] && "priority=#{d['priority']}"].compact.join("\t")
+      end
     end
   end
 
@@ -421,6 +427,7 @@ module Yarukoto
       raise Error, "unknown owner: #{value}" if key == 'owner' && !value.empty? && !OWNERS.include?(value)
       raise Error, 'title cannot be empty' if key == 'title' && value.strip.empty?
       raise Error, "unknown area: #{value}" if key == 'area' && value != UNSORTED && !AREAS.include?(value)
+      raise Error, "unknown priority: #{value} (#{PRIORITIES.keys.join(', ')})" if key == 'priority' && !value.empty? && !PRIORITIES.key?(value)
 
       [key, key == 'watch' ? value.split(',').map { |url| watch_url(url) }.uniq : value]
     end
@@ -430,6 +437,7 @@ module Yarukoto
       if changes['status'] && changes['status'] != 'proposed' && data['status'] == 'proposed' && agent_env? && !in_parent_terminal?
         raise Error, 'agents cannot accept proposals; asonas or oyakata does'
       end
+      check_priority(id, data, changes)
       # Editors check the current revision and replace only the request under this same lock.
       body = yield(data, body) if block_given?
       data.merge!(changes)
@@ -438,6 +446,38 @@ module Yarukoto
       out&.puts "#{id}: #{changes.map { |k, v| "#{k}=#{v}" }.join(' ')}"
       [data, body]
     end
+  end
+
+  # Completes changes with who set the priority. One without a name was written
+  # into the file by hand, so it is asonas's too.
+  def check_priority(id, data, changes)
+    raise Error, 'priority_by goes with priority' if changes.key?('priority_by') && !changes.key?('priority')
+
+    if changes.key?('priority')
+      by = 'asonas'
+      if agent_env?
+        raise Error, 'only asonas or the parent sets a priority' unless in_parent_terminal?
+
+        by = changes['priority_by'] || 'oyakata'
+        raise Error, "unknown priority_by: #{by} (asonas, oyakata)" unless %w[asonas oyakata].include?(by)
+        if data['priority'] && data['priority_by'] != 'oyakata' && by != 'asonas'
+          raise Error, "asonas set priority=#{data['priority']} on #{id}; ask asonas, and add priority_by=asonas to record the answer"
+        end
+      end
+      changes['priority_by'] = changes['priority'].empty? ? '' : by
+    end
+    after = data.merge(changes)
+    limit = PRIORITIES[after['priority']]
+    active = ->(d) { !%w[done dropped].include?(d['status']) }
+    return unless limit && (changes.key?('priority') || changes.key?('repo') || (active.(after) && !active.(data)))
+    raise Error, 'priority orders the items of one repository; set repo too' if after['repo'].to_s.empty?
+
+    holders = read_items.select do |other, d, _|
+      other != id && d['priority'] == after['priority'] && d['repo'].to_s.casecmp?(after['repo']) && active.(d)
+    end
+    return if holders.size < limit
+
+    raise Error, "#{after['repo']} already has #{limit} #{after['priority']}: #{holders.map { |other, d, _| "#{other} #{d['title']}" }.join(', ')}"
   end
 
   def wake_time(value)
@@ -1610,6 +1650,11 @@ module Yarukoto
       yarukoto asks [--area A] [--json|--count]   list the questions waiting for asonas's answer
       yarukoto board [--port N]          open a local kanban server (default: 4848)
       yarukoto board --plist   print launchd configuration; see SKILL.md for installation
+
+    priority=now|next orders the open items of one repository, at most one now
+    and two next; ls lists them first. Only asonas and the parent set it, and the
+    parent changes what asonas set only with priority_by=asonas, which records
+    asonas's own answer.
 
     intake also runs with watch, once an hour. It reads only the sources set in
     yarukoto-config.md under intake: AREA: (jira: true, slack: true,

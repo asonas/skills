@@ -102,6 +102,9 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 状態は `proposed`（受け入れ待ちの提案）、`todo`、`doing`（リードが作業中）、`waiting`（返事や相手を待って止まっている）、
 `snoozed`（寝かせ中）、`done`、`dropped`。習慣は閉じず、`ls` が今日・今週の済みかどうかを `done` / `todo` で示す。
 
+`priority` は、同じリポジトリの開いた項目の順番を表す。`now` は 1 件、`next` は 2 件までで、`yarukoto set <id> priority=now` で付け、`priority=` で外す。`ls` では `now`、`next`、その他の順に並ぶ。
+付けられるのは asonas と親方だけ。誰が付けたかは `priority_by` に残り、asonas が付けた順番は、asonas の答えを記録する時に `priority_by=asonas` を添えないと変わらない。
+
 今は手を動かす必要がなく、何かが起きたら動く項目は、`waiting` とは別に寝かせ中にする。習慣・提案・完了・取り消しは寝かせられない。
 `yarukoto snooze <id> --at 2027-03-14 --mail 'from:@mymc.clinic' --note '健診の結果が届いたら'` のように指定する。
 条件は時刻（`--at`、日付はローカルの0時）、Gmail検索式（`--mail`）、予定の検索語（`--calendar`）、SlackスレッドURLか検索語（`--slack`）。

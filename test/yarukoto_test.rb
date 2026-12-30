@@ -274,6 +274,58 @@ class YarukotoTest < Minitest::Test
     run_yk('set', add('x', env: AGENT), 'status=todo', env: parent).then { |_, e, c| assert_equal 0, c, e }
   end
 
+  def test_the_parent_orders_items_but_not_against_asonas
+    run_yk('parent', '--claim', '--area', 'personal')
+    parent = AGENT.merge(LABELLED)
+    order = ->(id, *pairs, env: parent) { run_yk('set', id, *pairs, env: env)[2] == 0 }
+    id = add('--repo', 'asonas/widget', 'x')
+    refute order.(id, 'priority=now', env: AGENT), 'an agent that is not the parent set a priority'
+    refute order.(id, 'priority=now', 'priority_by=asonas', env: AGENT)
+    refute order.(id, 'priority=high')
+    assert order.(id, 'priority=now')
+    assert_equal %w[now oyakata], item(id).first.values_at('priority', 'priority_by')
+    assert order.(id, 'priority=next'), 'the parent cannot change its own order'
+
+    # asonas sets it in a terminal, or writes it into the file by hand.
+    by_hand = lambda do
+      path = File.join(@store, "#{id}.md")
+      File.write(path, File.read(path).sub(/^priority_by: .*\n/, ''))
+    end
+    [-> { assert order.(id, 'priority=next', env: {}) }, by_hand].each do |by_asonas|
+      by_asonas.call
+      ['priority=now', 'priority=next', 'priority='].each { |change| refute order.(id, change), "the parent overruled asonas with #{change}" }
+      refute order.(id, 'priority_by=oyakata')
+      assert order.(id, 'status=doing'), 'the order of asonas stopped the work'
+    end
+    assert order.(id, 'priority=now', 'priority_by=asonas')
+    assert_equal %w[now asonas], item(id).first.values_at('priority', 'priority_by')
+    assert order.(id, 'priority=', 'priority_by=asonas')
+    assert_equal [nil, nil], item(id).first.values_at('priority', 'priority_by')
+  end
+
+  def test_a_repository_has_one_now_and_two_next
+    ids = Array.new(4) { |n| add('--repo', 'asonas/widget', "item #{n}") }
+    elsewhere = add('--repo', 'asonas/gadget', 'gadget')
+    bare = add('no repository')
+    set = ->(*args) { run_yk('set', *args)[2] == 0 }
+    assert set.(ids[3], 'priority=now')
+    _, err, code = run_yk('set', ids[0], 'priority=now')
+    refute_equal 0, code, 'two items are now'
+    assert_includes err, ids[3]
+    assert set.(elsewhere, 'priority=now'), 'another repository took the place'
+    refute set.(elsewhere, 'repo=asonas/widget'), 'a move made a second now'
+    refute set.(bare, 'priority=next')
+    ids.first(2).each { |id| assert set.(id, 'priority=next') }
+    refute set.(ids[2], 'priority=next')
+    assert_equal ['now', 'now', 'next', 'next', nil, nil], run_yk('ls')[0].lines.map { |line| line[/\tpriority=(\w+)$/, 1] }
+    run_yk('done', ids[3])
+    assert set.(ids[0], 'priority=now'), 'a finished item kept its place'
+    refute set.(ids[3], 'status=todo'), 'an item that was opened again made a second now'
+    path = File.join(@store, "#{ids[2]}.md")
+    File.write(path, File.read(path).sub("---\n", "---\npriority: now\n"))
+    assert set.(ids[2], 'status=doing'), 'a second now that asonas wrote by hand stopped the work'
+  end
+
   def test_the_parent_gets_one_line_without_the_item_text
     id = add('--body', 'SECRET-BODY', 'SECRET-TITLE')
     assert_equal ["[yarukoto] new #{id} kind=task status=todo from=asonas"], sends
