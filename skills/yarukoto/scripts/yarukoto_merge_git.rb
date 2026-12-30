@@ -3,8 +3,9 @@
 require 'open3'
 
 module Yarukoto
-  # Run only in the parent. Resolve names once and preview the exact integration
-  # without updating the checkout, refs or remote.
+  # Run only where asonas decides on the merge: in the parent, or in the lander
+  # of the item. Resolve names once and preview the exact integration without
+  # updating the checkout, refs or remote.
   class MergeGit
     SHA = /\A[0-9a-f]{40}\z/
 
@@ -12,10 +13,11 @@ module Yarukoto
       new(dir).snapshot(repo, source, through)
     end
 
-    # The preview is evidence for the parent's conversation. No answer,
-    # permission or change of task status is recorded by this command.
+    # The preview is evidence for the conversation there. No answer, permission
+    # or change of task status is recorded by this command.
     def self.preview(argv)
-      raise Error, 'only the parent may preview a merge' if ENV['YARUKOTO_TALK'] || !Yarukoto.in_parent_terminal?
+      role = ENV['MUSE_TASK_SELF']
+      raise Error, 'only the parent may preview a merge' if ENV['YARUKOTO_TALK'] || !(role || Yarukoto.in_parent_terminal?)
 
       options = {}
       rest = OptionParser.new do |o|
@@ -31,11 +33,7 @@ module Yarukoto
       if data['kind'] != 'task' || data['owner'] == 'asonas' || !%w[todo doing waiting].include?(data['status'])
         raise Error, 'expected an accepted task handled by the parent'
       end
-      unless data['lead'].to_s.empty?
-        known = Yarukoto.leads
-        raise Error, 'cannot verify the lead' unless known
-        raise Error, 'asonas is working with this lead directly' if known.dig(data['lead'], 'taken')
-      end
+      check_leads(id, data['lead'].to_s, role)
       repo = data['repo'].to_s.downcase
       git = snapshot(repo: repo, **options)
       puts "#{repo}　#{options[:source]} → main（#{git['ff'] ? 'fast-forward' : '署名付きマージコミット'}）",
@@ -44,6 +42,24 @@ module Yarukoto
       puts "末尾より後の変更は対象外です。ブランチ先端　#{git['tip']}" if git['tip'] != options[:through]
       puts "統合後の tree　#{git['tree']}"
     end
+
+    # What asonas is telling another session of the item may change what to merge.
+    def self.check_leads(id, lead, role)
+      return if lead.empty? && !role
+
+      known = Yarukoto.leads
+      raise Error, 'cannot verify the lead' unless known
+      me = known[role] || {}
+      if role && !(role == lead && me['role'] == 'lander' && me['item'] == id && !me['closed'])
+        raise Error, "#{role} is not the lander that #{id} names as its lead"
+      end
+
+      known.except(role).each_value do |other|
+        busy = other['item'] == id && !other['closed'] && (other['taken'] || other['unrecorded_talk'])
+        raise Error, "asonas is working with #{other['name']} directly" if busy || (other['name'] == lead && other['taken'])
+      end
+    end
+    private_class_method :check_leads
 
     def initialize(dir)
       raise Error, 'expected an absolute checkout path' unless dir.is_a?(String) && dir.start_with?('/') && File.directory?(dir)

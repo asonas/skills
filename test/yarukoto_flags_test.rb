@@ -73,9 +73,9 @@ class YarukotoFlagsTest < Minitest::Test
     FileUtils.chmod(0o755, path)
   end
 
-  def lead(name, state: 'working', taken: false, result: 'no-result', needs: nil, waiting: nil, updated_at: RECENT, started: RECENT)
+  def lead(name, state: 'working', taken: false, result: 'no-result', needs: nil, waiting: nil, updated_at: RECENT, started: RECENT, **rest)
     { name: name, state: state, result: result, repo: '/repo', started: started, taken: taken,
-      doing: updated_at && 'work', needs: needs, waiting: waiting, updated_at: updated_at }
+      doing: updated_at && 'work', needs: needs, waiting: waiting, updated_at: updated_at, **rest }
   end
 
   def leads(*rows)
@@ -346,8 +346,8 @@ class YarukotoFlagsTest < Minitest::Test
     assert_equal ['lead-stopped', idle, 'item 4', 'lead lead-idle is idle, result done'], stopped
   end
 
-  def test_lead_waiting_for_ci_or_review_is_stopped_only_once_its_wait_breaks
-    waits = %w[idle done].product(%w[ci review]).map { |state, waiting| lead("lead-#{state}-#{waiting}", state: state, waiting: waiting) }
+  def test_lead_waiting_for_someone_else_is_stopped_only_once_its_wait_breaks
+    waits = %w[idle done].product(%w[ci review role]).map { |state, waiting| lead("lead-#{state}-#{waiting}", state: state, waiting: waiting) }
     waits.each { |row| item('doing', lead: row[:name]) }
     # These need someone now, whatever the lead was waiting for.
     asking = item('doing', lead: 'lead-asking')
@@ -392,6 +392,18 @@ class YarukotoFlagsTest < Minitest::Test
     unanswered = item('waiting', updated: old, notes: [['asonas', 'please'], ['oyakata', 'A or B?'], ['agent', 'note']])
     item('waiting', updated: '2026-12-08T10:00:00+09:00', notes: [['oyakata', 'A or B?']])
     assert_equal({ answered => ['answered'], relayed => ['answered'], unanswered => ['waiting-stale'] }, flagged)
+  end
+
+  # A lander takes asonas's answer in its own terminal, so it must still be there.
+  def test_a_role_that_was_lost_while_asonas_decides_is_flagged
+    asked = { notes: [['oyakata', 'マージしてよいですか']] }
+    lost = item('waiting', lead: 'land-lost', **asked)
+    cut = item('doing', lead: 'land-cut')
+    %w[land-idle land-closed lead-plain missing].each { |name| item('waiting', lead: name, **asked) }
+    leads(lead('land-lost', state: 'gone', role: 'lander', closed: false), lead('land-cut', state: 'unrecorded', role: 'lander', closed: false),
+          lead('land-idle', state: 'idle', role: 'lander', closed: false), lead('land-closed', state: 'gone', role: 'lander', closed: true),
+          lead('lead-plain', state: 'gone', role: nil, closed: false))
+    assert_equal({ lost => ['lead-gone'], cut => ['lead-stopped'] }, flagged)
   end
 
   def test_flags_each_later_open_item_that_repeats_a_title_or_url

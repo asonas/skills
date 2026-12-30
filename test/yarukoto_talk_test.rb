@@ -109,6 +109,34 @@ class YarukotoTalkTest < Minitest::Test
     assert_empty Dir.children("#{@root}/state/talks")
   end
 
+  def test_only_the_lander_of_the_item_may_preview_besides_the_parent
+    make_checkout
+    args = ['merge-preview', @id, '--dir', @dir, '--source', 'feature/test', '--through', @through]
+    land = { 'name' => 'land-a', 'role' => 'lander', 'item' => @id, 'taken' => false, 'closed' => false, 'unrecorded_talk' => true }
+    exec = { 'name' => 'exec-a', 'role' => 'executor', 'item' => @id, 'taken' => false, 'closed' => false, 'unrecorded_talk' => false }
+    preview = lambda do |me, lead: 'land-a', rows: [land, exec], ok: true|
+      data, body = Yarukoto.parse(File.read(@item))
+      File.write(@item, Yarukoto.render(data.merge('lead' => lead), body))
+      fake('muse-task', "puts(ARGV == %w[parent] ? 'block:parent' : #{JSON.generate(rows).inspect})")
+      cli(*args, env: me ? { 'MUSE_TASK_SELF' => me, 'REX_BLOCK' => "block:#{me}" } : {}, ok: ok)
+    end
+    assert_includes preview.('land-a'), '統合後の tree'
+    preview.('exec-a', ok: false)
+    preview.('exec-a', lead: 'exec-a', rows: [exec], ok: false)
+    preview.('land-a', lead: 'land-b', ok: false)
+    preview.('land-a', rows: [exec], ok: false)
+    preview.('land-a', rows: [land.merge('item' => 'yk-20261225-100001-test'), exec], ok: false)
+    preview.('land-a', rows: [land.merge('closed' => true), exec], ok: false)
+    # asonas may be changing the request in the session that wrote the code.
+    %w[taken unrecorded_talk].each do |mark|
+      preview.('land-a', rows: [land, exec.merge(mark => true)], ok: false)
+      preview.(nil, rows: [land, exec.merge(mark => true)], ok: false)
+      preview.('land-a', rows: [land, exec.merge(mark => true, 'closed' => true)])
+      preview.('land-a', rows: [land, exec.merge(mark => true, 'item' => 'yk-20261225-100001-test')])
+    end
+    preview.(nil, lead: 'lead-a', rows: [{ 'name' => 'lead-a', 'taken' => true }], ok: false)
+  end
+
   def test_count_is_exclusive_with_json_and_never_reports_an_incomplete_list
     assert_equal "返事待ち 1 件\n", cli('asks', '--count')
     assert_includes cli('asks', '--count', '--json', ok: false), 'cannot be combined'

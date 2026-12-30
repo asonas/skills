@@ -85,7 +85,8 @@ module Yarukoto
       keys = []
       items.each do |id, data, body|
         lead = known && known[data['lead']]
-        next if lead && lead['taken']
+        # Nobody talks with a role in a terminal that is gone.
+        next if lead && lead['taken'] && !(lead['role'] && GONE_STATES.include?(lead['state']))
 
         status = Yarukoto.effective_status(data, date: time.to_date)
         speaker, *text = Yarukoto.last_spoken(body, id)

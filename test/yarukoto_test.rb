@@ -326,6 +326,25 @@ class YarukotoTest < Minitest::Test
     assert set.(ids[2], 'status=doing'), 'a second now that asonas wrote by hand stopped the work'
   end
 
+  # The item belongs to the parent; a role adds what it knows.
+  def test_a_role_notes_and_proposes_but_never_manages_items
+    run_yk('parent', '--claim', '--area', 'personal')
+    id = add('--repo', 'asonas/widget', 'x')
+    role = AGENT.merge('MUSE_TASK_SELF' => 'land-widget-1230000000', 'REX_BLOCK' => 'b9')
+    before = Dir.children(@store).to_h { |name| [name, File.read(File.join(@store, name))] }
+    [['set', id, 'status=doing'], ['done', id], ['snooze', id, '--at', '2030-01-01'], ['parent', '--claim', '--area', 'work'],
+     ['watch', '--add', id, 'https://example.com/'], ['watch'], ['things-sync'], ['intake'], ['patrol'], ['board'], ['talk']].each do |args|
+      _, err, code = run_yk(*args, env: role)
+      refute_equal 0, code, "a role ran #{args.first}"
+      assert_includes err, 'a role leaves', args.first
+    end
+    assert_equal before, Dir.children(@store).to_h { |name| [name, File.read(File.join(@store, name))] }
+
+    assert_equal 0, run_yk('note', '--from', 'asonas', id, 'B に決定', env: role)[2]
+    assert_match(/ agent: B に決定$/, item(id)[1])
+    assert_equal 'proposed', item(add('--from', 'asonas', '--repo', 'asonas/widget', 'y', env: role)).first['status']
+  end
+
   def test_the_parent_gets_one_line_without_the_item_text
     id = add('--body', 'SECRET-BODY', 'SECRET-TITLE')
     assert_equal ["[yarukoto] new #{id} kind=task status=todo from=asonas"], sends

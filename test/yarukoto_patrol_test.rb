@@ -150,6 +150,17 @@ class YarukotoPatrolTest < Minitest::Test
     refute_includes sent.first, 'Private reply'
   end
 
+  def test_a_role_that_was_lost_while_asonas_talked_with_it_wakes_the_parent
+    item(1, 'waiting', lead: 'land', notes: [['oyakata', 'A or B?']])
+    land = { name: 'land', role: 'lander', state: 'idle', taken: true, closed: false, updated_at: RECENT }
+    leads(land)
+    patrol
+    assert_empty sent
+    leads(land.merge(state: 'gone'))
+    patrol
+    assert_equal 1, sent.size
+  end
+
   def test_stopped_and_stale_leads_are_detected_once_despite_a_listing_outage
     item(1, 'doing', lead: 'one')
     item(2, 'doing', lead: 'two')

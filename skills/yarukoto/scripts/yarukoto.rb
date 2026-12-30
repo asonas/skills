@@ -48,6 +48,9 @@ module Yarukoto
   # reports, so they do not change whose turn it is.
   SPOKEN_ENTRY = /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (asonas|muse|oyakata|talk): (.*)$((?:\n(?:[ \t]{2}[^\n]*|[ \t]*$))*)/
   ANSWERERS = %w[asonas muse talk].freeze
+  # What a session that has one role in bantou's work may run. The item itself
+  # belongs to the parent.
+  ROLE_COMMANDS = %w[add ls show note asks flags merge-preview help --help -h].freeze
   GONE_STATES = %w[unlisted exited gone].freeze
   LEAD_STALE_AFTER = 2 * 60 * 60
   # A lead waiting for CI or a review reports at least every half hour.
@@ -1395,7 +1398,7 @@ module Yarukoto
 
     # A lead stopped by an error or a dialog needs someone now, so it does not count.
     def waiting?
-      %w[idle done].include?(state) && %w[ci review].include?(lead['waiting'])
+      %w[idle done].include?(state) && %w[ci review role].include?(lead['waiting'])
     end
 
     def lead_summary
@@ -1426,6 +1429,9 @@ module Yarukoto
       end
     },
     'waiting' => {
+      # A lander takes asonas's answer in its own terminal. Any other lead gets
+      # it from the parent, which can start a new one.
+      'lead-gone' => ->(t) { t.lead_summary if t.lead&.dig('role') && !t.lead['closed'] && GONE_STATES.include?(t.state) },
       'answered' => ->(t) { "#{t.speaker} replied" if ANSWERERS.include?(t.speaker) },
       'waiting-stale' => lambda do |t|
         next if ANSWERERS.include?(t.speaker) || !t.older?(t.data['updated'], WAITING_STALE_AFTER)
@@ -1630,7 +1636,8 @@ module Yarukoto
       yarukoto talk quick                browse pending questions in Rex, answer in the parent
       yarukoto talk result <id>          read a historical reply (no permission)
       yarukoto merge-preview <id> --dir PATH --source BRANCH --through FULL_SHA
-                                         show the exact scope for a direct decision in the parent
+                                         show the exact scope for a direct decision in the parent,
+                                         or in the lander that the item names as its lead
       yarukoto set <id> key=value...      keys: #{SETTABLE.join(', ')}; key= removes
       yarukoto done <id>                  habits: done for today or this week
       yarukoto snooze <id> [--at WHEN] [--mail QUERY] [--calendar QUERY] [--slack URL_OR_QUERY] [--note TEXT]
@@ -1666,6 +1673,7 @@ module Yarukoto
     flags: flag, id, title, detail. Flags are no-lead, lead-gone, lead-stopped,
     lead-stale, answered, waiting-stale, concluded and duplicate.
     lead-stopped leaves out a lead that reported --waiting within the last hour.
+    lead-gone also covers a waiting item whose lead has a role, such as a lander.
     concluded means an unreceived confirmed conclusion.
     asks: number, id, title, question, lead (only for a lead's question), then
     "proposals: K" for all proposed items. Only proposals with a question from
@@ -1705,6 +1713,9 @@ module Yarukoto
           permissionDecision: 'deny', permissionDecisionReason: '親方の端末で直接相談してください。' })
       end
       raise Error, 'この相談は終了しました。親方の端末で直接相談してください。'
+    end
+    if ENV['MUSE_TASK_SELF'] && command && !ROLE_COMMANDS.include?(command)
+      raise Error, "a role leaves #{command} to the parent; write what is needed with yarukoto note"
     end
     case command
     when 'talk'
