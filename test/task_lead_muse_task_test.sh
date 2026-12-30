@@ -442,11 +442,12 @@ fi
 if tail -n "+$((log_before + 1))" "$tmp/rex.log" | grep -a -q '^kill'; then
     fail "ended the session of a taken lead"
 fi
-FAKE_REX_STATE=gone "$script" close "$task" > /dev/null || fail "close of a gone taken lead"
 "$script" release "$task" > /dev/null || fail "release"
 "$script" release "$task" > /dev/null || fail "second release"
 "$script" say "$task" "Use option C" > /dev/null || fail "say after release"
 [ "$(typed)" = "$((before + 2))" ] || fail "say after release did not send"
+"$script" take "$task" > /dev/null || fail "third take"
+FAKE_REX_STATE=gone "$script" close "$task" > /dev/null || fail "close of a gone taken lead"
 export MUSE_TASK_STATE="$tmp/tab-state"
 mkdir -p "$MUSE_TASK_STATE"
 echo block:parent > "$MUSE_TASK_STATE/parent"

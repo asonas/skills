@@ -12,11 +12,13 @@ CODER_MODEL="${MUSE_TASK_CODER_MODEL:-gpt-6.1-sol}"
 CODER_EFFORT="${MUSE_TASK_CODER_EFFORT:-low}"
 CONFIG="${MUSE_TASK_CONFIG:-$HOME/.config/muse-task/config.json}"
 LEAD_SESSION=leaders
+# How many messages the roles that work on one item may send in total.
+MESSAGE_LIMIT=6
 
 usage() {
     cat <<'USAGE'
 Usage:
-  muse-task start <repo> <task> [--title TEXT]
+  muse-task start <repo> <task> [--title TEXT] [--role ROLE --item ID]
                                       Open a tab in the Rex session "leaders", made if missing
   muse-task run <repo> <task> [secs]  Start a lead and wait; print the result file if it stopped
   muse-task ls [--json]               List tasks with lead and result statuses
@@ -24,8 +26,9 @@ Usage:
   muse-task result <name>             Print the result file, or the screen if none yet
   muse-task screen <name>             Print the lead's screen and scrollback
   muse-task notify <name>             Tell the parent the lead finished
-  muse-task report <name> --doing TEXT [--needs TEXT] [--waiting ci|review] [--talk TEXT|none]
+  muse-task report <name> --doing TEXT [--needs TEXT] [--waiting ci|review|role] [--talk TEXT|none]
                                       Record what the lead is doing and what it waits for
+  muse-task peers [name]              List the roles that a role may message, and the messages sent so far
   muse-task say <name> <text>         Send an answer or instruction to the lead
   muse-task trust <name>              Answer "Yes" to Claude's folder-trust dialog (after asonas approves)
   muse-task close <name>              End the lead's tab, coders included; the result file and "leaders" stay
@@ -44,9 +47,16 @@ Who writes the code is set per machine in ~/.config/muse-task/config.json
 (MUSE_TASK_CONFIG overrides the path): {"coder": "claude"} makes the lead write
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
 Keep a lead that opened a pull request until the request is merged or closed.
+--role starts a session for one job of bantou's work: researcher, executor, perf
+or lander. --item names the yarukoto item it works on. Only the parent's terminal
+may start, answer or close a role. A repository, named by its main checkout, has
+one researcher, one executor or perf that has not finished, and one lander for
+each item.
+"unrecorded" in ls means that a start was cut short before Rex's answer was
+saved, so the session may be running.
 --needs names who has to act: "asonas: <what>" or "<person>: <what>".
---waiting says that the lead ends its turn until CI or a review wakes it. The
-parent then hears of it only if no report follows within an hour.
+--waiting says that the lead ends its turn until CI, a review or another role
+wakes it. The parent then hears of it only if no report follows within an hour.
 A report without --needs or --waiting clears that mark.
 --talk records what asonas decided with the lead directly, in 1 to 3 lines: as
 a note on the lead's open yarukoto item, or in talk.md in its task folder when
@@ -74,11 +84,31 @@ $matches"
     printf '%s\n' "$matches"
 }
 
+# Roles find each other by this path, so a link, a subfolder or a worktree must
+# not stand for the same repository under another name.
+main_checkout() {
+    local top; top="$(cd "$1" && pwd -P)"
+    [ "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$top/.git" ] \
+        || die "a role starts in the main checkout of a repository, not in $1"
+    printf '%s\n' "$top"
+}
+
 task_dir() {
     local d="$STATE_DIR/$1"
     [ -f "$d/meta" ] || die "unknown task: $1 (see muse-task ls)"
     printf '%s\n' "$d"
 }
+
+meta() { sed -n "s/^$2=//p" "$STATE_DIR/$1/meta"; }
+
+# Keeps roles and stray sessions from running each other by mistake. It is not
+# a barrier: any program of this user could claim the same pane.
+require_parent() {
+    [ -n "${REX_BLOCK:-}" ] && [ "$REX_BLOCK" = "$(parent_block)" ] \
+        || die "only the parent's terminal may $1 a role; see muse-task parent"
+}
+
+parent_only() { [ -z "$(meta "$1" role)" ] || require_parent "$2"; }
 
 # A file rather than a variable, because callers outside Rex do not read the
 # shell's startup files. A broken setting stops the start: falling back to
@@ -97,18 +127,44 @@ coder() {
 # Whitespace is ignored because a terminal may change it on the way.
 text_id() { printf '%s' "$1" | LC_ALL=C tr -d ' \t\r\n' | shasum -a 256 | cut -d' ' -f1; }
 
-# Only the lead's own session gets these hooks. The plugin folder a lead
+# Only the lead's own session gets these settings. The plugin folder a lead
 # started from may be gone after an update, and no failure may stop the lead.
+# The guard of a role is the exception: when it fails, the message is not sent.
 hook_settings() {
-    local command
+    local command guard
     command="$(printf 's=%q; [ -x "$s" ] || s=muse-task; "$s" hook %q 2>/dev/null || true' \
         "$SKILL_DIR/scripts/muse-task" "$1")"
-    jq -nc --arg c "$command" '[{hooks: [{type: "command", command: $c, timeout: 10}]}] as $h
-        | {hooks: {UserPromptSubmit: $h, Stop: $h}}'
+    guard="$(printf 's=%q; [ -x "$s" ] || s=muse-task; "$s" guard %q' \
+        "$SKILL_DIR/scripts/muse-task" "$1")"
+    # asonas's word lifts most rules of auto mode, but not hard_deny. A role
+    # shows no suggested replies: the answer to the lander has to be asonas's.
+    jq -nc --arg c "$command" --arg g "$guard" --arg role "$ROLE" '
+        [{hooks: [{type: "command", command: $c, timeout: 10}]}] as $h
+        | {hooks: {UserPromptSubmit: $h, Stop: $h}}
+        | if $role == "" then . else .promptSuggestionEnabled = false | .hooks.PreToolUse = [{matcher: "SendMessage",
+            hooks: [{type: "command", command: $g, timeout: 10, onFailure: "block"}]}] end
+        | if $role == "" or $role == "lander" then . else .autoMode = {hard_deny: ["$defaults",
+            ("Updating the main branch of any remote repository, merging a pull request, or marking a draft pull request "
+             + "as ready for review, by any command, script or API call. Only the lander session may do that, and this "
+             + "session is not the lander.")]} end'
 }
 
-parse_title() {
-    TITLE="" HAS_TITLE=0 ARGS=()
+role_prefix() {
+    case "$1" in
+        researcher) echo rsch ;; executor) echo exec ;; perf) echo perf ;; lander) echo land ;; *) echo lead ;;
+    esac
+}
+
+# What a role reads. Those that do not write code never see how to write it.
+role_files() {
+    local refs="$SKILL_DIR/references"
+    case "$1" in executor|perf) echo "- $SKILL_DIR/SKILL.md" ;; esac
+    printf -- '- %s\n' "$refs/session.md" "$refs/roles.md"
+    [ "$1" = executor ] || echo "- $refs/$1.md"
+}
+
+parse_options() {
+    TITLE="" HAS_TITLE=0 ROLE="" ITEM="" ARGS=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --title)
@@ -116,10 +172,56 @@ parse_title() {
                 TITLE="$(printf '%s' "$2" | tr '\r\n\t' '   ' | sed 's/^ *//;s/ *$//')"
                 [ -n "$TITLE" ] && [ "$(printf '%s' "$TITLE" | jq -Rs length)" -le 128 ] || die "title must contain 1 to 128 characters"
                 HAS_TITLE=1; shift 2 ;;
+            --role) [ $# -ge 2 ] || { usage >&2; exit 2; }; ROLE="$2"; shift 2 ;;
+            --item) [ $# -ge 2 ] || { usage >&2; exit 2; }; ITEM="$2"; shift 2 ;;
             *) ARGS+=("$1"); shift ;;
         esac
     done
+    [ -n "$ROLE$ITEM" ] || return 0
+    case "$ROLE" in
+        researcher|executor|perf|lander) ;;
+        *) die "--role takes researcher, executor, perf or lander" ;;
+    esac
+    [[ "$ITEM" =~ ^yk-[0-9a-z-]+$ ]] || die "--role needs --item with the ID of a yarukoto item"
+    # The tab also shows the role, within the same 128 characters.
+    [ "$(printf '%s' "$TITLE" | jq -Rs length)" -le 116 ] || die "the title of a role must contain 1 to 116 characters"
 }
+
+# Looks for a session that holds the place the new role would take. A start
+# that was cut short holds it too, until the parent has looked.
+refuse_second() {
+    local repo="$1" d name role item state
+    for d in "$STATE_DIR"/*/; do
+        [ -f "$d/meta" ] && [ ! -e "$d/closed" ] || continue
+        name="$(basename "$d")"
+        role="$(meta "$name" role)"
+        item="$(meta "$name" item)"
+        [ -n "$role" ] && [ "$(meta "$name" repo)" = "$repo" ] || continue
+        case "$ROLE:$role" in
+            researcher:researcher|executor:executor|executor:perf|perf:executor|perf:perf) ;;
+            lander:lander) [ "$item" = "$ITEM" ] || continue ;;
+            *) continue ;;
+        esac
+        state="$(status_of "$name")"
+        case "$state" in
+            gone) continue ;;
+            unreachable) die "cannot reach Rex, so $name may still be working" ;;
+            unrecorded) die "the start of $name was cut short, so it may be running: look for its tab in the Rex session $LEAD_SESSION, and run muse-task close $name once there is none" ;;
+        esac
+        # A change that only waits to land leaves room for other work.
+        [ "$ROLE" = researcher ] || [ "$item" = "$ITEM" ] || ! finished "$name" "$state" || continue
+        die "$name already works here as the $role of $item ($state); answer it with say, or close it first"
+    done
+}
+
+finished() {
+    case "$2" in idle|done) ;; *) return 1 ;; esac
+    [ "$(result_status "$STATE_DIR/$1/result.md")" = done ] \
+        && [ -z "$(jq -r '.waiting // empty' "$STATE_DIR/$1/status.json" 2>/dev/null)" ]
+}
+
+# Rex was asked for the tab, so the failure does not prove that there is none.
+die_asked() { echo "muse-task: $*" >&2; exit 4; }
 
 # Prints the window record of the new tab. Call it in a subshell: that ends
 # the lock on every way out. Rex must not inherit the lock, because a server
@@ -135,23 +237,24 @@ open_lead_tab() {
         else error("no session list") end' 2>/dev/null)" || die "unusable Rex session list"
     case "$ids" in
         "")
-            out="$(rex new "$LEAD_SESSION" --window "$label" -c "$repo" --json -- "$@" 9>&-)" || die "rex new failed: $out"
+            out="$(rex new "$LEAD_SESSION" --window "$label" -c "$repo" --json -- "$@" 9>&-)" || die_asked "rex new failed: $out"
             # close ends a session that its record names, as leads once had their
             # own. This one is shared, so only the tab is recorded.
-            printf '%s' "$out" | jq -e '.initial_windows[0]' || die "unusable answer from rex new: $out" ;;
+            printf '%s' "$out" | jq -e '.initial_windows[0]' || die_asked "unusable answer from rex new: $out" ;;
         *" "*)
             die "several Rex sessions are named $LEAD_SESSION, so no lead was started; rename or merge them: $ids" ;;
         *)
-            out="$(rex window new -s "$ids" "$label" -c "$repo" --focus=false --json -- "$@" 9>&-)" || die "rex window new failed: $out"
+            out="$(rex window new -s "$ids" "$label" -c "$repo" --focus=false --json -- "$@" 9>&-)" || die_asked "rex window new failed: $out"
             printf '%s\n' "$out" ;;
     esac
 }
 
 cmd_start() {
-    parse_title "$@"
+    parse_options "$@"
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || { usage >&2; exit 2; }
     local repo base name dir result prompt out stamp suffix attempt base_limit label coder coder_line settings
+    local session code=0 environment=(/usr/bin/env "PATH=$PATH")
     repo="$(resolve_repo "$1")"
     coder="$(coder)" || exit $?
     coder_line="Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}"
@@ -159,12 +262,20 @@ cmd_start() {
         || coder_line="Coder: claude (you write, verify and commit the code yourself; do not start Codex)"
     base="$(basename "$repo" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-\n' '-' | cut -c1-13)"
     mkdir -p "$STATE_DIR"
+    if [ -n "$ROLE" ]; then
+        require_parent start
+        repo="$(main_checkout "$repo")" || exit $?
+        # The folder made below takes the place, so the lock ends there.
+        exec 8> "$STATE_DIR/.roles.lock" || die "cannot open the lock for roles"
+        lockf -s -t 30 8 || die "another start is holding the lock for roles"
+        (refuse_second "$repo") 8>&- || exit $?
+    fi
     stamp="$(date +%m%d%H%M%S)"
     attempt=1
     suffix=""
     while :; do
         base_limit=$((13 - ${#suffix}))
-        name="lead-${base:0:base_limit}-${stamp}${suffix}"
+        name="$(role_prefix "$ROLE")-${base:0:base_limit}-${stamp}${suffix}"
         dir="$STATE_DIR/$name"
         if mkdir "$dir" 2>/dev/null; then break; fi
         [ -d "$dir" ] || die "cannot create task folder: $dir"
@@ -174,11 +285,26 @@ cmd_start() {
     done
     result="$dir/result.md"
     label="${TITLE:-$name}"
-    [ "$HAS_TITLE" = 0 ] || printf '%s\n' "$TITLE" > "$dir/title"
+    session="$label"
+    prompt="Read ${SKILL_DIR}/SKILL.md and act as the lead it describes."
+    if [ -n "$ROLE" ]; then
+        # Roles find each other by session name, so that one has to be unique.
+        session="$name"
+        label="$(printf '%s' "${ROLE:0:1}" | tr a-z A-Z)${ROLE:1}: $label"
+        environment+=("MUSE_TASK_SELF=$name")
+        case "$ROLE" in researcher|lander) coder_line="Coder: none (this role does not write code)" ;; esac
+        prompt="Read all of these files in full, and act as the ${ROLE} they describe:
+$(role_files "$ROLE")
+Role: ${ROLE}
+Name: ${name}
+Item: ${ITEM}"
+    fi
+    [ "$HAS_TITLE$ROLE" = 0 ] || printf '%s\n' "$label" > "$dir/title"
     printf '%s\n' "$2" > "$dir/task.md"
-    printf 'repo=%s\nstarted=%s\n' "$repo" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$dir/meta"
+    printf 'repo=%s\nstarted=%s\nrole=%s\nitem=%s\n' "$repo" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ROLE" "$ITEM" > "$dir/meta"
+    exec 8>&-
 
-    prompt="Read ${SKILL_DIR}/SKILL.md and act as the lead it describes.
+    prompt="${prompt}
 Repository: ${repo}
 Result file: ${result}
 ${coder_line}
@@ -188,10 +314,18 @@ $2"
     text_id "$prompt" > "$dir/sent"
     settings="$(hook_settings "$dir")"
 
-    out="$(open_lead_tab "$label" "$repo" /usr/bin/env "PATH=$PATH" \
-        claude --permission-mode auto -n "$label" --settings "$settings" "$prompt")" \
-        || { command rm -rf "$dir"; exit 1; }
-    printf '%s\n' "$out" > "$dir/launch.json"
+    out="$(open_lead_tab "$label" "$repo" "${environment[@]}" \
+        claude --permission-mode auto -n "$session" --settings "$settings" "$prompt")" || code=$?
+    if [ "$code" != 0 ]; then
+        [ -z "$ROLE" ] || [ "$code" != 4 ] || die "$name may be running, so its record stays; see muse-task ls"
+        command rm -rf "$dir"
+        exit 1
+    fi
+    # A record that exists counts as complete, so for a role an answer that
+    # names no pane is not kept. The session then records its own.
+    if [ -z "$ROLE" ] || printf '%s' "$out" | jq -e "$PANE" > /dev/null 2>&1; then
+        printf '%s\n' "$out" > "$dir/.launch" && mv -f "$dir/.launch" "$dir/launch.json"
+    fi
     echo "name: $name"
     echo "tab: $label"
     echo "session: $LEAD_SESSION"
@@ -199,18 +333,20 @@ $2"
     echo "result: $result"
 }
 
-block_of() {
-    jq -r '.initial_windows[0].block_ids[0] // .block_ids[0] // empty' "$STATE_DIR/$1/launch.json" 2>/dev/null || true
-}
+PANE='[.initial_windows[0].block_ids[0], .block_ids[0]] | map(select(. != null and . != ""))[0] // empty'
+block_of() { jq -r "$PANE" "$STATE_DIR/$1/launch.json" 2>/dev/null || true; }
 
 # Rex looks for -b only inside one session, and a pane's ID also names its
 # session, so every call passes the ID as both.
 #
 # What Claude reports to Rex: idle, working, done, blocked or error. Before its
 # first report the state is "starting", or "exited" if the program already
-# ended. "gone" means that Rex answered and has no such pane.
+# ended. "gone" means that Rex answered and has no such pane, or that the task
+# was closed. "unrecorded" means that the answer to its start was never saved.
 status_of() {
     local block out code=0 state
+    [ ! -e "$STATE_DIR/$1/closed" ] || { echo gone; return; }
+    [ -e "$STATE_DIR/$1/launch.json" ] || { echo unrecorded; return; }
     block="$(block_of "$1")"
     [ -n "$block" ] || { echo gone; return; }
     out="$(rex block call -s "$block" -b "$block" program_status 2>/dev/null)" || code=$?
@@ -264,9 +400,11 @@ list_tasks() {
         [ "$state" != unreachable ] || die "cannot reach Rex, so lead states are unknown"
         jq -nc --arg title "$title" --arg name "$name" --arg state "$state" --arg result "$result" --arg repo "$repo" \
             --arg talk "$([ -e "$d/direct" ] && echo unrecorded || true)" \
+            --arg role "$(meta "$name" role)" --arg item "$(meta "$name" item)" --arg closed "$([ ! -e "$d/closed" ] || echo closed)" \
             --arg taken "$taken" --arg started "$(sed -n 's/^started=//p' "$d/meta")" --arg status "$(cat "$d/status.json" 2>/dev/null || true)" \
             '($status | try fromjson catch null | if type == "object" then . else {} end) as $s
              | {name: $name, state: $state, result: $result, repo: $repo, started: $started, taken: ($taken == "taken"), unrecorded_talk: ($talk != ""),
+                role: (if $role == "" then null else $role end), item: (if $item == "" then null else $item end), closed: ($closed != ""),
                 title: (if $title == "" then null else $title end), doing: $s.doing, needs: $s.needs, waiting: $s.waiting, updated_at: $s.updated_at}' \
             || die "cannot list $name"
     done
@@ -295,7 +433,7 @@ cmd_report() {
             --doing) doing="$2" ;;
             --needs) needs="$2" ;;
             --waiting)
-                case "$2" in ci|review) waiting="$2" ;; *) die "--waiting takes ci or review" ;; esac ;;
+                case "$2" in ci|review|role) waiting="$2" ;; *) die "--waiting takes ci, review or role" ;; esac ;;
             --talk)
                 talk="$(printf '%s' "$2" | tr -d '\r')"
                 [[ "$talk" =~ [^[:space:]] ]] && [ "$(printf '%s\n' "$talk" | wc -l)" -le 3 ] \
@@ -317,13 +455,108 @@ cmd_report() {
 }
 
 # yarukoto tells the parent about the note itself. Whatever goes wrong there,
-# the decision must not be lost, so the task folder takes it instead.
+# the decision must not be lost, so the task folder takes it instead. A role
+# knows its item, which may name another role as the one in charge by now.
 record_talk() {
-    local yarukoto="${MUSE_TASK_YARUKOTO:-$SKILL_DIR/../yarukoto/scripts/yarukoto}"
-    if "$yarukoto" note --lead "$1" "asonas と直接の会話（$1）: $3"; then return; fi
+    local yarukoto="${MUSE_TASK_YARUKOTO:-$SKILL_DIR/../yarukoto/scripts/yarukoto}" item
+    item="$(meta "$1" item)"
+    if [ -n "$item" ]; then set -- "$@" "$item"; else set -- "$@" --lead "$1"; fi
+    if "$yarukoto" note "${@:4}" "asonas と直接の会話（$1）: $3"; then return; fi
     printf -- '- %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$3" >> "$2/talk.md"
     echo "recorded in $2/talk.md"
     cmd_tell "[muse-task] $1 talked with asonas: $2/talk.md"
+}
+
+# The roles that $1 may message: those in the same repository that work on the
+# same item, and any pair of which one is the researcher.
+peer_names() {
+    local role item repo d name other
+    role="$(meta "$1" role)"; item="$(meta "$1" item)"; repo="$(meta "$1" repo)"
+    for d in "$STATE_DIR"/*/; do
+        [ -f "$d/meta" ] && [ ! -e "$d/closed" ] || continue
+        name="$(basename "$d")"
+        other="$(meta "$name" role)"
+        [ "$name" != "$1" ] && [ -n "$other" ] && [ "$(meta "$name" repo)" = "$repo" ] || continue
+        [ "$(meta "$name" item)" = "$item" ] || [ "$role" = researcher ] || [ "$other" = researcher ] || continue
+        echo "$name"
+    done
+}
+
+# Asking the researcher counts for the work it is about, so that one item
+# cannot use up what the others may send.
+messages_of() {
+    local item; item="$(meta "$1" item)"
+    [ "$(meta "$1" role)" != researcher ] || item="$(meta "$2" item)"
+    printf '%s\n' "$STATE_DIR/messages/$item.jsonl"
+}
+
+cmd_peers() {
+    [ $# -le 1 ] || { usage >&2; exit 2; }
+    local self="${1:-${MUSE_TASK_SELF:-}}" peers name log sent talk
+    [ -n "$self" ] || die "peers needs the name of a role"
+    task_dir "$self" > /dev/null
+    [ -n "$(meta "$self" role)" ] || die "$self has no role"
+    peers="$(peer_names "$self")"
+    [ -n "$peers" ] || { echo "no role to message"; return; }
+    while read -r name; do
+        log="$(messages_of "$self" "$name")"
+        sent="$([ ! -e "$log" ] || grep -c . "$log" || true)"
+        talk=-
+        [ ! -e "$STATE_DIR/$name/direct" ] || talk="unrecorded talk"
+        [ ! -e "$STATE_DIR/$name/taken" ] || talk=taken
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(status_of "$name")" "$talk" \
+            "${sent:-0} of $MESSAGE_LIMIT messages sent" "$(meta "$name" item)" "$(cat "$STATE_DIR/$name/title" 2>/dev/null || echo -)"
+    done <<< "$peers"
+}
+
+deny() {
+    jq -nc --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
+}
+
+# Runs in a role's session before it sends a message, with the hook input on
+# stdin. Claude Code sends nothing when this fails, so no failure is hidden.
+cmd_guard() {
+    [ $# -eq 1 ] || die "guard needs a task folder"
+    local self input to text peers log
+    self="$(basename "$1")"
+    task_dir "$self" > /dev/null
+    input="$(cat)"
+    # The session's own subagents are not roles.
+    [ "$(printf '%s' "$input" | jq -r '.tool_input.recipient_kind // empty')" != agent ] || return 0
+    to="$(printf '%s' "$input" | jq -er '.tool_input.to')" || die "a message without a recipient"
+    peers=$'\n'"$(peer_names "$self")"$'\n'
+    if [ -z "$to" ] || [[ "$peers" != *$'\n'"$to"$'\n'* ]]; then
+        deny "話せる相手は muse-task peers に出る役だけです。to には、そこに出る名前だけを書いてください。返信も、from のアドレスではなく from-name の名前を使います。"
+        return
+    fi
+    case "$(status_of "$to")" in gone|exited)
+        deny "$to のセッションは終わっていて、届きません。残った問題を結果ファイルに書き、needs-decision で番頭に戻してください。"
+        return ;;
+    esac
+    if [ -e "$STATE_DIR/$to/taken" ]; then
+        deny "$to は asonas と直接話している途中です。返事が無いと進めないなら、muse-task report に --waiting role を付けてターンを終えてください。"
+        return
+    fi
+    text="$(printf '%s' "$input" | jq -r '.tool_input.message // empty')"
+    [[ "$text" =~ [^[:space:]] ]] || return 0
+    log="$(messages_of "$self" "$to")"
+    mkdir -p "${log%/*}"
+    exec 8>> "$log"
+    lockf -s -t 5 8 || die "another message is being recorded"
+    if [ "$(grep -c . "$log" || true)" -ge "$MESSAGE_LIMIT" ]; then
+        deny "この項目で送れる $MESSAGE_LIMIT 通を使い切りました。残った問題を結果ファイルに書き、needs-decision で番頭に戻してください。"
+        return
+    fi
+    jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg from "$self" --arg to "$to" --arg text "$text" \
+        '{at: $at, from: $from, to: $to, text: $text}' >&8
+}
+
+# A start that was cut short left no record of the pane it opened. The session
+# in that pane knows it.
+record_pane() {
+    [ ! -e "$1/launch.json" ] && [ -n "${REX_BLOCK:-}" ] || return 0
+    jq -nc --arg block "$REX_BLOCK" '{block_ids: [$block]}' > "$1/.launch.$$" && mv -n "$1/.launch.$$" "$1/launch.json"
+    command rm -f "$1/.launch.$$"
 }
 
 # Runs in the lead's session with the hook input on stdin.
@@ -334,9 +567,10 @@ cmd_hook() {
     event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty')"
     case "$event" in
         UserPromptSubmit)
+            record_pane "$1" || true
             prompt="$(printf '%s' "$input" | jq -r '.prompt // empty')"
             # Claude Code submits its own notices, such as <task-notification>, as prompts too.
-            [[ "$prompt" =~ ^[[:space:]]*\<[a-z]+-[a-z-]+[[:space:]\>] ]] && return 0
+            [[ "$prompt" =~ ^[[:space:]]*(\<[a-z]+-[a-z-]+[[:space:]\>]|\[Cross-session\ ) ]] && return 0
             [[ "$prompt" =~ [^[:space:]] ]] || return 0
             grep -Fxq -e "$(text_id "$prompt")" "$1/sent" && return 0
             echo pending > "$mark" ;;
@@ -392,7 +626,8 @@ cmd_wait() {
 }
 
 cmd_run() {
-    parse_title "$@"
+    parse_options "$@"
+    [ -z "$ROLE" ] || die "run starts no role; use start"
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || [ $# -eq 3 ] || { usage >&2; exit 2; }
     local out name w
@@ -511,6 +746,7 @@ cmd_inbox() {
 cmd_say() {
     [ $# -eq 2 ] || { usage >&2; exit 2; }
     task_dir "$1" > /dev/null
+    parent_only "$1" answer
     refuse_taken "$1"
     local state block
     state="$(status_of "$1")"
@@ -531,6 +767,7 @@ cmd_say() {
 cmd_trust() {
     [ $# -eq 1 ] || { usage >&2; exit 2; }
     task_dir "$1" > /dev/null
+    parent_only "$1" answer
     refuse_taken "$1"
     asks_trust "$1" || die "$1 is not asking for folder trust"
     local block; block="$(block_of "$1")"
@@ -560,6 +797,7 @@ resolve_targets() {
 cmd_close() {
     [ $# -eq 1 ] || { usage >&2; exit 2; }
     local d code=0; d="$(task_dir "$1")"
+    parent_only "$1" close
     [ "$(status_of "$1")" = gone ] || refuse_taken "$1"
     local block window resolved target session other protected p old inspect
     local queries=() guards=()
@@ -618,6 +856,10 @@ cmd_close() {
             *) die "cannot inspect lead session" ;;
         esac
     fi
+    [ -e "$d/launch.json" ] \
+        || echo "muse-task: the tab of $1 was never recorded; if it is still in the Rex session $LEAD_SESSION, close it there" >&2
+    # From here on a missing pane is expected, not a session that was lost.
+    : > "$d/closed"
     echo "closed $1"
 }
 
@@ -626,6 +868,17 @@ if [ -n "${YARUKOTO_TALK:-}" ]; then
         ls|result|screen|-h|--help|help) ;;
         parent) [ $# -eq 1 ] || die 'this pane only discusses its item' ;;
         *) die 'this pane only discusses its item' ;;
+    esac
+fi
+
+# A role speaks for itself, and leaves running the others to the parent.
+if [ -n "${MUSE_TASK_SELF:-}" ]; then
+    case "${1:-}" in
+        ls|result|screen|wait|peers|tell|hook|guard|-h|--help|help) ;;
+        parent) [ $# -eq 1 ] || die 'a role cannot become the parent' ;;
+        report|notify|take|release)
+            [ "${2:-}" = "$MUSE_TASK_SELF" ] || die "this session is $MUSE_TASK_SELF and speaks only for itself" ;;
+        *) die "a role leaves ${1:-this} to the parent; write what is needed in the result file" ;;
     esac
 fi
 
@@ -639,7 +892,9 @@ case "${1:-}" in
             task_dir "$1" > /dev/null; screen "$1" || die "$1 has no screen; it is $(status_of "$1")" ;;
     notify) shift; cmd_notify "$@" ;;
     report) shift; cmd_report "$@" ;;
+    peers) shift; cmd_peers "$@" ;;
     hook) shift; cmd_hook "$@" ;;
+    guard) shift; cmd_guard "$@" ;;
     say) shift; cmd_say "$@" ;;
     trust) shift; cmd_trust "$@" ;;
     close) shift; cmd_close "$@" ;;
