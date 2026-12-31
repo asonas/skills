@@ -19,7 +19,8 @@ usage() {
     cat <<'USAGE'
 Usage:
   muse-task start <repo> <task> [--title TEXT] [--role ROLE --item ID]
-                                      Open a tab in the Rex session "leaders", made if missing
+                                      Open a tab in the Rex session "leaders", or for a role in the
+                                      one named after the repository's folder; made if missing
   muse-task run <repo> <task> [secs]  Start a lead and wait; print the result file if it stopped
   muse-task ls [--json]               List tasks with lead and result statuses
   muse-task wait <name> [secs]        Wait until the lead stops working (default 600)
@@ -31,7 +32,7 @@ Usage:
   muse-task peers [name]              List the roles that a role may message, and the messages sent so far
   muse-task say <name> <text>         Send an answer or instruction to the lead
   muse-task trust <name>              Answer "Yes" to Claude's folder-trust dialog (after asonas approves)
-  muse-task close <name>              End the lead's tab, coders included; the result file and "leaders" stay
+  muse-task close <name>              End the lead's tab, coders included; the result file and the Rex session stay
   muse-task take <name>               Mark that asonas works with the lead directly
   muse-task release <name>            Remove that mark
   muse-task parent [--claim [--force]]
@@ -42,7 +43,7 @@ Usage:
 
 <repo> is a path, or a name or owner/name known to ghq.
 --title sets the sidebar label (also accepted by run).
-start fails if several sessions are named "leaders"; rename or merge them first.
+start fails if several sessions have the name it looks for; rename or merge them first.
 Who writes the code is set per machine in ~/.config/muse-task/config.json
 (MUSE_TASK_CONFIG overrides the path): {"coder": "claude"} makes the lead write
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
@@ -109,6 +110,12 @@ require_parent() {
 }
 
 parent_only() { [ -z "$(meta "$1" role)" ] || require_parent "$2"; }
+
+# The sidebar shows only the start of a title, so the repository of a role has
+# to be the name of the session that its tab is in.
+rex_session_of() {
+    if [ -n "$(meta "$1" role)" ]; then basename "$(meta "$1" repo)"; else echo "$LEAD_SESSION"; fi
+}
 
 # A file rather than a variable, because callers outside Rex do not read the
 # shell's startup files. A broken setting stops the start: falling back to
@@ -206,7 +213,7 @@ refuse_second() {
         case "$state" in
             gone) continue ;;
             unreachable) die "cannot reach Rex, so $name may still be working" ;;
-            unrecorded) die "the start of $name was cut short, so it may be running: look for its tab in the Rex session $LEAD_SESSION, and run muse-task close $name once there is none" ;;
+            unrecorded) die "the start of $name was cut short, so it may be running: look for its tab in the Rex session $(rex_session_of "$name"), and run muse-task close $name once there is none" ;;
         esac
         # A change that only waits to land leaves room for other work.
         [ "$ROLE" = researcher ] || [ "$item" = "$ITEM" ] || ! finished "$name" "$state" || continue
@@ -227,22 +234,22 @@ die_asked() { echo "muse-task: $*" >&2; exit 4; }
 # the lock on every way out. Rex must not inherit the lock, because a server
 # that it starts would hold it for good.
 open_lead_tab() {
-    local label="$1" repo="$2" sessions ids out
-    shift 2
-    exec 9> "$STATE_DIR/.leaders.lock" || die "cannot open the lock for session $LEAD_SESSION"
-    lockf -s -t 30 9 || die "another start is holding the lock for session $LEAD_SESSION"
+    local rex_session="$1" label="$2" repo="$3" sessions ids out
+    shift 3
+    exec 9> "$STATE_DIR/.leaders.lock" || die "cannot open the lock for session $rex_session"
+    lockf -s -t 30 9 || die "another start is holding the lock for session $rex_session"
     sessions="$(rex session ls --json 9>&-)" || die "cannot list Rex sessions"
-    ids="$(printf '%s' "$sessions" | jq -er --arg label "$LEAD_SESSION" '
+    ids="$(printf '%s' "$sessions" | jq -er --arg label "$rex_session" '
         if (.sessions | type) == "array" then [.sessions[] | select(.label == $label) | .session_id] | join(" ")
         else error("no session list") end' 2>/dev/null)" || die "unusable Rex session list"
     case "$ids" in
         "")
-            out="$(rex new "$LEAD_SESSION" --window "$label" -c "$repo" --json -- "$@" 9>&-)" || die_asked "rex new failed: $out"
+            out="$(rex new "$rex_session" --window "$label" -c "$repo" --json -- "$@" 9>&-)" || die_asked "rex new failed: $out"
             # close ends a session that its record names, as leads once had their
             # own. This one is shared, so only the tab is recorded.
             printf '%s' "$out" | jq -e '.initial_windows[0]' || die_asked "unusable answer from rex new: $out" ;;
         *" "*)
-            die "several Rex sessions are named $LEAD_SESSION, so no lead was started; rename or merge them: $ids" ;;
+            die "several Rex sessions are named $rex_session, so no lead was started; rename or merge them: $ids" ;;
         *)
             out="$(rex window new -s "$ids" "$label" -c "$repo" --focus=false --json -- "$@" 9>&-)" || die_asked "rex window new failed: $out"
             printf '%s\n' "$out" ;;
@@ -254,7 +261,7 @@ cmd_start() {
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || { usage >&2; exit 2; }
     local repo base name dir result prompt out stamp suffix attempt base_limit label coder coder_line settings
-    local session code=0 environment=(/usr/bin/env "PATH=$PATH")
+    local session rex_session code=0 environment=(/usr/bin/env "PATH=$PATH")
     repo="$(resolve_repo "$1")"
     coder="$(coder)" || exit $?
     coder_line="Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}"
@@ -314,7 +321,8 @@ $2"
     text_id "$prompt" > "$dir/sent"
     settings="$(hook_settings "$dir")"
 
-    out="$(open_lead_tab "$label" "$repo" "${environment[@]}" \
+    rex_session="$(rex_session_of "$name")"
+    out="$(open_lead_tab "$rex_session" "$label" "$repo" "${environment[@]}" \
         claude --permission-mode auto -n "$session" --settings "$settings" "$prompt")" || code=$?
     if [ "$code" != 0 ]; then
         [ -z "$ROLE" ] || [ "$code" != 4 ] || die "$name may be running, so its record stays; see muse-task ls"
@@ -328,7 +336,7 @@ $2"
     fi
     echo "name: $name"
     echo "tab: $label"
-    echo "session: $LEAD_SESSION"
+    echo "session: $rex_session"
     echo "repo: $repo"
     echo "result: $result"
 }
@@ -857,7 +865,7 @@ cmd_close() {
         esac
     fi
     [ -e "$d/launch.json" ] \
-        || echo "muse-task: the tab of $1 was never recorded; if it is still in the Rex session $LEAD_SESSION, close it there" >&2
+        || echo "muse-task: the tab of $1 was never recorded; if it is still in the Rex session $(rex_session_of "$1"), close it there" >&2
     # From here on a missing pane is expected, not a session that was lost.
     : > "$d/closed"
     echo "closed $1"

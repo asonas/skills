@@ -10,18 +10,24 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$tmp/bin" "$tmp/rex" "$tmp/repos/widget" "$tmp/repos/gadget"
+echo 'session:l leaders' > "$tmp/rex/sessions"
 # A pane exists while its state file does.
 cat > "$tmp/bin/rex" <<'EOF'
 #!/bin/bash
 case "$1 $2" in
-    "session ls") echo '{"sessions":[{"session_id":"session:l","label":"leaders"}]}' ;;
-    "window new")
+    "session ls") jq -Rnc '{sessions: [inputs / " " | {session_id: .[0], label: .[1]}]}' "$FAKE_REX/sessions" ;;
+    "window new"|"new "*)
         n=$(($(ls "$FAKE_REX" | grep -c '^launch-') + 1))
         printf '%s\0' "$@" > "$FAKE_REX/launch-$n"
         echo working > "$FAKE_REX/block:$n"
+        session="$4" answer="{\"window_id\":\"window:$n\",\"block_ids\":[\"block:$n\"]}"
+        if [ "$1" = new ]; then
+            session="session:$n" answer="{\"session_id\":\"session:$n\",\"initial_windows\":[$answer]}"
+            echo "$session $2" >> "$FAKE_REX/sessions"
+        fi
+        sed -n "s/^$session //p" "$FAKE_REX/sessions" > "$FAKE_REX/opened-in"
         [ -z "${FAKE_LOST:-}" ] || exit 1
-        [ -z "${FAKE_ANSWER:-}" ] || { echo "$FAKE_ANSWER"; exit; }
-        echo "{\"window_id\":\"window:$n\",\"block_ids\":[\"block:$n\"]}" ;;
+        echo "${FAKE_ANSWER:-$answer}" ;;
     "block call")
         [ -z "${FAKE_DOWN:-}" ] || exit 1
         [ -e "$FAKE_REX/$4" ] || exit 3
@@ -59,6 +65,7 @@ launched() { tr '\0' '\n' < "$(ls -t "$tmp/rex"/launch-* | head -1)"; }
 state_of() { "$script" ls --json | jq -r --arg n "$1" '.[] | select(.name == $n) | .state'; }
 pane_of() { echo "$tmp/rex/$(jq -r '.block_ids[0]' "$MUSE_TASK_STATE/$1/launch.json")"; }
 finish() { echo "status: done" > "$MUSE_TASK_STATE/$1/result.md"; echo done > "$(pane_of "$1")"; }
+opened_in() { [ "$(cat "$tmp/rex/opened-in")" = "$1" ] || fail "$2 opened in the Rex session $(cat "$tmp/rex/opened-in"), not in $1"; }
 
 # --- Only the parent's terminal runs roles.
 refused "a role without a parent" start "$widget" executor yk-1
@@ -74,7 +81,10 @@ refused "run with a role" "$script" run "$widget" x --role executor --item yk-1
 
 executor="$(start "$widget" executor yk-1)"
 [[ "$executor" =~ ^exec-widget-[0-9]{10}$ ]] || fail "unexpected name: $executor"
+opened_in widget "a role"
+grep -qx "session: widget" "$tmp/started" || fail "start does not tell where the tab is: $(cat "$tmp/started")"
 lead="$("$script" start "$widget" x | sed -n 's/^name: //p')"
+opened_in leaders "a plain lead"
 for verb in "say $executor hello" "close $executor" "trust $executor"; do
     # shellcheck disable=SC2086
     refused "$verb from another pane" env REX_BLOCK=block:other "$script" $verb
@@ -85,6 +95,7 @@ REX_BLOCK=block:other "$script" say "$lead" hello > /dev/null || fail "a plain l
 # --- What each role is told and what it can never do.
 for role in researcher executor perf lander; do
     name="$(start "$gadget" "$role" "yk-$role")" || fail "start $role"
+    opened_in gadget "the $role"
     launched > "$tmp/launch"
     grep -qx "MUSE_TASK_SELF=$name" "$tmp/launch" || fail "$role does not know its name"
     settings="$(grep '^{"hooks"' "$tmp/launch")"
@@ -119,7 +130,8 @@ refused "a second executor through a link" start "$tmp/link" executor yk-2
 git -C "$widget" worktree add -q --orphan -b other "$tmp/tree"
 refused "a second executor in a worktree" start "$tmp/tree" executor yk-2
 start "$gadget" executor yk-2 > /dev/null || fail "another repository was blocked"
-lander="$(start "$widget" lander yk-1)" || fail "a lander next to its executor"
+lander="$(start "$tmp/link" lander yk-1)" || fail "a lander next to its executor"
+opened_in widget "a role started through a link"
 refused "a second lander for one item" start "$widget" lander yk-1
 researcher="$(start "$widget" researcher yk-9)" || fail "a researcher next to the others"
 finish "$researcher"
@@ -138,7 +150,7 @@ FAKE_LOST=1 refused "a start without an answer" start "$widget" perf yk-2
 lost="$(ls "$MUSE_TASK_STATE" | grep '^perf-widget-')" || fail "the record of a possible session is gone"
 [ "$(state_of "$lost")" = unrecorded ] || fail "state after a cut start: $(state_of "$lost")"
 refused "an executor next to an unknown session" start "$widget" executor yk-2
-grep -q "$lost" "$tmp/err" || fail "the error does not name the unknown session"
+grep -q "$lost .* in the Rex session widget," "$tmp/err" || fail "the error does not tell which session to look for, and where: $(cat "$tmp/err")"
 # The session itself reports its pane with its first prompt.
 echo '{"hook_event_name":"UserPromptSubmit","prompt":"x"}' \
     | REX_BLOCK="block:$(ls "$tmp/rex" | grep -c '^launch-')" "$script" hook "$MUSE_TASK_STATE/$lost"
@@ -149,6 +161,8 @@ lost="$(FAKE_ANSWER='{"block_ids":[""]}' start "$widget" perf yk-3)" || fail "an
 "$script" close "$lost" > /dev/null 2>&1
 other="$(start "$widget" executor yk-2)" || fail "closing the unknown session did not free its place"
 finish "$other"
+[ "$(cut -d' ' -f2 "$tmp/rex/sessions" | sort | xargs)" = "gadget leaders widget" ] \
+    || fail "one Rex session per repository, but there are: $(xargs < "$tmp/rex/sessions")"
 
 # --- Who may message whom. The guard prints a refusal, or nothing.
 input() { jq -nc --arg to "$1" --arg text "$2" --arg kind "${3:-name}" '{tool_name: "SendMessage", tool_input: {to: $to, message: $text, recipient_kind: $kind}}'; }
