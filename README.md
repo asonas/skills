@@ -37,7 +37,7 @@ task-lead --push, draft PR--> GitHub --CI, Copilot review--> task-lead (fixes an
 task-lead --muse-task notify--> oyakata --> results written back to the item
 ```
 
-In two personal repositories `bantou` starts sessions with one role each instead of a lead:
+In the repositories listed in its skill, `bantou` starts sessions with one role each instead of a lead:
 
 ```
 bantou --muse-task start --role--> researcher | executor or perf | lander (tabs in "leaders")

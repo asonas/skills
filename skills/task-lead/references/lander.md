@@ -68,13 +68,22 @@ main に前に入った変更の検査か配信がまだ動いていれば、終
 |---|---|---|---|
 | `asonas/syncstr` | PR の draft を外し、`gh pr merge --merge --match-head-commit <先端の 40 桁 SHA>` でマージする | Xcode Cloud と、内部向け TestFlight への配信 | CI は Android を扱わず、iOS のテストも走らせない |
 | `asonas/YoruMimizuku` | `yarukoto merge-preview` で範囲を確かめ、main をその SHA まで早送りして push する | Xcode Cloud の iOS Archive。配信まで進むかは未確認 | GitHub の CI は無い。Windows 版は Windows のマシンでしか確かめられない |
+| `asonas/Noren` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | 無い。使っているアプリには、別に行う版の公開まで届かない | CI は無い。サイトへのログイン、Keychain の許可、Mac の再起動の後の動きは、人が実機で確かめる。Windows 版は Windows のマシンでしか確かめられない |
+| `asonas/Kikimimi` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | 無い。使っているアプリには、別に行う版の公開まで届かない | CI は無い。実際の録音、マイクと画面収録の許可、音声の機器の選択と抜き差しは、人が実機で確かめる |
+| `asonas/jellyfin-viewer` | `asonas/YoruMimizuku` と同じ | Xcode Cloud の iOS Archive。文書では、内部向け TestFlight への配信と、`services/` の preview-server と Catalog API の本番へのデプロイも動く。今も動くかは未確認。Catalog API は起動する時に本番の DB を移行する | 自動で走る検査は Archive だけで、テストは走らない。デスクトップ版の組み立てと実行は Windows のマシンでしか確かめられない |
+| `asonas/librarian` | `asonas/YoruMimizuku` と同じ | Xcode Cloud の iOS Archive。`librarian-api/` の変更では GitHub Actions の検査も動く。設定では、TestFlight への配信と、librarian-api の本番へのデプロイも動く。どちらも最後まで進むかは未確認 | iOS のテストは CI で走らない。`librarian-api/` の検査は main に入った後に走るので、同じ検査を先に手元で通す。表示の滑らかさと端末の間の同期は、人が実機で確かめる |
+| `asonas/fan-browser` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | Xcode Cloud の iOS Build と、内部向け TestFlight 用の Archive。配信まで進むかは未確認 | CI はテストを走らせない。各サービスにログインした後の表示と保存、カメラ、裏での更新は、人が実機で確かめる |
+
+Noren、Kikimimi、fan-browser では、main の作業フォルダに asonas の途中の変更や、ignore されていない `.worktrees/` が残っていて、`merge-preview` が断る事がある。Noren では、origin が旧名の `asonas/Sansaku` である事も理由になる。
+断られた理由がこれだけなら、同じ事を git で読んで代える。main が merge や rebase の途中でない事、手元と origin の main が基点のままで早送りできる事、取り込む commit の一覧と差分の量である。Noren では、GitHub が `asonas/Sansaku` を `asonas/Noren` に転送する事も確かめる。
+途中の変更には触らない。早送りがその変更とぶつかって断られたら、退避も stash もせずに止まる。
 
 表に無いリポジトリには入れない。確かめた commit をそのまま main に残すため、squash、rebase、force push は使わない。
-拒まれたら、別の方法を使わずに止まる。main が進んでいたら「証拠を確かめる」に戻る。
+マージ、早送り、push を拒まれたら、別の方法を使わずに止まる。main が進んでいたら「証拠を確かめる」に戻る。
 
 ## 見届ける
 
-- リモートの main の SHA と、その commit の check に出る検査と配信の結果を確かめる。待つ間は `--waiting ci` を付けて報告し、1 時間以内に報告し直す。間が空くと、番頭は待ちが途切れたと見なす。
+- リモートの main の SHA と、その commit の check に出る検査と配信の結果を確かめる。check に出ない配信とデプロイは、確かめた方法と結果か、未確認である事を書く。待つ間は `--waiting ci` を付けて報告し、1 時間以内に報告し直す。間が空くと、番頭は待ちが途切れたと見なす。
 - 取り消された検査は合格に数えない。原因を確かめ、1 回だけ再実行する。
 - 終わったら `done` で書いて番頭に知らせる。手で触って確かめてほしい事があれば、操作と期待する結果を「人間に必要な判断」に書く。
 - 検査が落ちたら、最後に通った commit と原因を調べ、`needs-decision` で番頭に知らせる。直しと revert は実装の役が作り、同じ確認と許可を経て入れる。配信済みのビルドは revert では消えない。ほかの人やセッションの変更、認証、データの移行が絡む時は、戻し方を asonas に決めてもらう。
