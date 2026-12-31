@@ -38,7 +38,7 @@ class YarukotoIntakeTest < Minitest::Test
     FileUtils.chmod(0o755, claude)
     @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'), 'VAULT_HOST' => 'test',
              'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'YARUKOTO_CLAUDE' => claude, 'FAKE_ROOT' => @root,
-             'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'TZ' => 'Asia/Tokyo' }
+             'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'MUSE_TASK_SELF' => nil, 'TZ' => 'Asia/Tokyo' }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
     config('jira' => true, 'slack' => true, 'esa' => { 'name' => 'me', 'teams' => ['docs'] })
     %w[jira slack esa].each { |source| answer(source) }

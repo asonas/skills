@@ -14,7 +14,7 @@ class YarukotoTalkTest < Minitest::Test
     @id = 'yk-20261225-100000-test'
     @env = { 'YARUKOTO_DIR' => "#{@root}/store", 'YARUKOTO_STATE' => "#{@root}/state",
              'YARUKOTO_MUSE_TASK' => "#{@root}/bin/muse-task", 'VAULT_HOST' => 'test',
-             'REX_BLOCK' => 'block:parent', 'YARUKOTO_TALK' => nil, 'PATH' => "#{@root}/bin:#{ENV['PATH']}" }
+             'REX_BLOCK' => 'block:parent', 'MUSE_TASK_SELF' => nil, 'YARUKOTO_TALK' => nil, 'PATH' => "#{@root}/bin:#{ENV['PATH']}" }
     %w[bin store state/talks].each { |dir| FileUtils.mkdir_p("#{@root}/#{dir}") }
     File.write("#{@root}/store/yarukoto-config.md", "---\noyakata_hosts:\n  personal: test\n---\n")
     @item = "#{@root}/store/#{@id}.md"

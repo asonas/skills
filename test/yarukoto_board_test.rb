@@ -24,7 +24,7 @@ class YarukotoBoardTest < Minitest::Test
     FileUtils.chmod(0o755, File.join(bin, 'claude'))
     @env = { 'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'YARUKOTO_DIR' => @store,
              'YARUKOTO_STATE' => File.join(@root, 'state'), 'CLAUDECODE' => nil,
-             'REX_BLOCK' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'VAULT_HOST' => 'test-mac' }
+             'REX_BLOCK' => nil, 'MUSE_TASK_SELF' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'VAULT_HOST' => 'test-mac' }
     @env['YARUKOTO_CLAUDE'] = File.join(bin, 'claude')
     ENV.each_key { |key| @env[key] = nil if key.start_with?('CODEX_') }
   end

@@ -53,9 +53,9 @@ EOF
 chmod +x "$tmp/bin/rex" "$tmp/bin/ghq"
 
 export PATH="$tmp/bin:$PATH" MUSE_TASK_STATE="$tmp/state" FAKE_REX_LOG="$tmp/rex.log"
-# This machine's own settings must not change what is tested.
+# Neither this machine's own settings nor the caller's role may change what is tested.
 export MUSE_TASK_CONFIG="$tmp/config.json"
-unset MUSE_TASK_CODER_MODEL MUSE_TASK_CODER_EFFORT
+unset MUSE_TASK_CODER_MODEL MUSE_TASK_CODER_EFFORT MUSE_TASK_SELF
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # An old wrapper must start the renamed skill, not a second copy of the lead.

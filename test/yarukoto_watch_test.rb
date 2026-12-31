@@ -22,7 +22,7 @@ class YarukotoWatchTest < Minitest::Test
     @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => @state, 'VAULT_HOST' => 'test',
              'YARUKOTO_NOW' => '2026-12-03T10:00:00+09:00', 'CLAUDECODE' => nil,
              'YARUKOTO_RETRY_WAIT' => '0',
-             'REX_BLOCK' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{@bin}:#{ENV.fetch('PATH')}",
+             'REX_BLOCK' => nil, 'MUSE_TASK_SELF' => nil, 'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{@bin}:#{ENV.fetch('PATH')}",
              'YARUKOTO_CLAUDE' => File.join(@bin, 'claude'), 'FAKE_ROOT' => @root }
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }
     fake('gh', <<~'RUBY')

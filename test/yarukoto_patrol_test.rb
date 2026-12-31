@@ -55,7 +55,7 @@ class YarukotoPatrolTest < Minitest::Test
              'YARUKOTO_THINGS_MCP' => things,
              'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
              'YARUKOTO_NOW' => '2026-12-10T12:00:00+09:00', 'YARUKOTO_MUSE_TASK' => script,
-             'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'REX_BLOCK' => nil, 'CLAUDECODE' => nil }
+             'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'REX_BLOCK' => nil, 'MUSE_TASK_SELF' => nil, 'CLAUDECODE' => nil }
     areas('personal')
     leads
   end

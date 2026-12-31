@@ -29,7 +29,7 @@ class YarukotoTest < Minitest::Test
       'PATH' => "#{bin}:#{ENV.fetch('PATH')}", 'MUSE_TASK_STATE' => @muse,
       'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'),
       'YARUKOTO_CLAUDE' => File.join(bin, 'claude'),
-      'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'VAULT_HOST' => 'test-mac'
+      'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'MUSE_TASK_SELF' => nil, 'VAULT_HOST' => 'test-mac'
     }
     use_mcp
     ENV.each_key { |k| @env[k] = nil if k.start_with?('CODEX_') }

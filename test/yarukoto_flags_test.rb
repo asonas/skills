@@ -49,7 +49,7 @@ class YarukotoFlagsTest < Minitest::Test
     @env = { 'YARUKOTO_DIR' => @store, 'YARUKOTO_STATE' => File.join(@root, 'state'), 'VAULT_HOST' => 'test',
              'YARUKOTO_NOW' => NOW, 'YARUKOTO_MUSE_TASK' => File.join(bin, 'muse-task'), 'FAKE_ROOT' => @root,
              'MUSE_TASK_STATE' => File.join(@root, 'muse'), 'PATH' => "#{bin}:#{ENV.fetch('PATH')}",
-             'CLAUDECODE' => nil, 'REX_BLOCK' => nil }
+             'CLAUDECODE' => nil, 'REX_BLOCK' => nil, 'MUSE_TASK_SELF' => nil }
     File.write(File.join(@store, 'yarukoto-config.md'),
                YAML.dump('oyakata_hosts' => { 'work' => 'test', 'personal' => 'test' }) + "---\n")
     @count = 0
