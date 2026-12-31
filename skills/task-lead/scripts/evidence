@@ -1,0 +1,6 @@
+#!/bin/bash
+# Entry point for evidence.rb. PATH stays as it is, because the checks need the caller's own.
+set -euo pipefail
+# The repository being checked may ask for a Ruby of its own, so mise is asked from outside it.
+ruby="$(cd "$HOME" && PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH" mise which ruby)"
+exec "$ruby" "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/evidence.rb" "$@"
