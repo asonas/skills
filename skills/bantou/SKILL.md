@@ -30,7 +30,6 @@ description: asonas の個人開発を任された親セッションとして、
 | `asonas/librarian` | 手元の commit まで |
 | `asonas/fan-browser` | 手元の commit まで |
 
-Noren の手元の checkout は、フォルダも origin も旧名の `asonas/Sansaku` のままである。項目の `repo` と `gh` には `asonas/Noren` を、`muse-task start` には `asonas/Sansaku` を使う。
 表に加える前からリードが進めている変更は、ほかのリポジトリと同じ手順で終える。
 
 ほかのリポジトリでは、共通手順のとおりにリードを起動する。実装は 1 つのリポジトリで 1 件ずつ進め、起動の前に `muse-task ls --json` で、同じリポジトリに作業中のリードが無い事を確かめる。CI やレビューを待つリードは、後から直しが入るので作業中に数える。仕上げが済み、main に入るのを待つだけのリードは数えない。
@@ -39,7 +38,7 @@ Noren の手元の checkout は、フォルダも origin も旧名の `asonas/Sa
 
 `muse-task start <repo> <task> --role <役> --item <項目の ID> --title <タイトル>` で起動し、項目の `lead` をその名前にする。`lead` は、いまその項目を進めている 1 つの役を指す。調査も、先に項目を作ってから起動する。
 
-役のタブは、リポジトリごとの Rex のセッションに並ぶ。セッションの名前は手元の checkout のフォルダ名で、Noren だけは `Sansaku` になる。
+役のタブは、リポジトリごとの Rex のセッションに並ぶ。セッションの名前は手元の checkout のフォルダ名になる。
 サイドバーにはセッションの名前と役の名前が出るので、`<タイトル>` にはリポジトリも役も入れず、何をするかだけを書く。
 
 | 役 | 起動する時 | `<task>` に入れる事 | 閉じる時 |

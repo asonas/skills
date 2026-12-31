@@ -74,8 +74,8 @@ main に前に入った変更の検査か配信がまだ動いていれば、終
 | `asonas/librarian` | `asonas/YoruMimizuku` と同じ | Xcode Cloud の iOS Archive。`librarian-api/` の変更では GitHub Actions の検査も動く。設定では、TestFlight への配信と、librarian-api の本番へのデプロイも動く。どちらも最後まで進むかは未確認 | iOS のテストは CI で走らない。`librarian-api/` の検査は main に入った後に走るので、同じ検査を先に手元で通す。表示の滑らかさと端末の間の同期は、人が実機で確かめる |
 | `asonas/fan-browser` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | Xcode Cloud の iOS Build と、内部向け TestFlight 用の Archive。配信まで進むかは未確認 | CI はテストを走らせない。各サービスにログインした後の表示と保存、カメラ、裏での更新は、人が実機で確かめる |
 
-Noren、Kikimimi、fan-browser では、main の作業フォルダに asonas の途中の変更や、ignore されていない `.worktrees/` が残っていて、`merge-preview` が断る事がある。Noren では、origin が旧名の `asonas/Sansaku` である事も理由になる。
-断られた理由がこれだけなら、同じ事を git で読んで代える。main が merge や rebase の途中でない事、手元と origin の main が基点のままで早送りできる事、取り込む commit の一覧と差分の量である。Noren では、GitHub が `asonas/Sansaku` を `asonas/Noren` に転送する事も確かめる。
+Noren、Kikimimi、fan-browser では、main の作業フォルダに asonas の途中の変更や、ignore されていない `.worktrees/` が残っていて、`merge-preview` が断る事がある。
+断られた理由がこれだけなら、同じ事を git で読んで代える。main が merge や rebase の途中でない事、手元と origin の main が基点のままで早送りできる事、取り込む commit の一覧と差分の量である。
 途中の変更には触らない。早送りがその変更とぶつかって断られたら、退避も stash もせずに止まる。
 
 表に無いリポジトリには入れない。確かめた commit をそのまま main に残すため、squash、rebase、force push は使わない。
