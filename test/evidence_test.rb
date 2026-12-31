@@ -633,12 +633,46 @@ class EvidenceTest < Minitest::Test
     assert_match(/no card was printed/, verify.first)
   end
 
+  # The same commit may wait on another branch, or in another pull request.
+  def test_verify_holds_only_for_the_place_in_the_question
+    prove
+    git('branch', 'discount-again')
+    assert_ready
+    assert_match(/print it and ask again: 場所$/, verify(場所: 'discount-again').first)
+  end
+
+  def test_verify_holds_only_for_the_checks_on_the_card
+    dir = prove
+    assert_ready
+    checks({ 'build' => 'success' })
+    assert_equal 0, verify.last, 'GitHub has only become surer since'
+
+    evidence('run', '--label', '全テスト', '--', '/usr/bin/true', dir: dir)
+    assert_match(/print it and ask again: 検査$/, verify.first)
+    kept = File.join(@tmp, 'kept_test.rb')
+    count = "puts '3 runs, 5 assertions, 0 failures, 0 errors, 0 skips'\n"
+    sub = File.join(dir, 'sub').tap { |path| FileUtils.mkdir(path) }
+    # One thing changes at a time, and never the count that the card tells.
+    [[script(count), dir], [script(count), sub], [ruby(kept), sub, "# a kept test\n"], [ruby(kept), sub, "# less of it\n"]].each do |command, place, text|
+      File.write(kept, "#{text}#{count}")
+      evidence('run', '--label', '全テスト', *command, dir: place)
+      assert_match(/print it and ask again: 検査$/, verify.first, "#{command.last} in #{place}")
+      assert_ready(/^- 検査: 全テスト 3 件が通った/)
+      assert_equal 0, verify.last, verify.first
+    end
+    # What was still open may be closed, but nothing that was shown may go.
+    assert_evidence 0, 'plan', '画面の検査', dir: dir
+    assert_evidence 0, 'run', '--label', '画面の検査', *ruby('price_test.rb'), dir: dir
+    assert_equal 0, verify.last, verify.first
+  end
+
   # The answer to a question may be to let the change in as it is, and that
   # answer is all that may be new since the question.
   def test_verify_accepts_the_answer_to_a_question
     dir = prove
     asked = { 見ていない: '本物の電車での通信' }
     answered = asked.merge('asonas の答え': '電車で見ないまま入れる')
+    assert_match(/asonas の答え is there, but nobody has answered this question yet/, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？', **answered).first)
     assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？', **asked).last
     assert_match(/asonas の答え is empty/, verify(**asked).first)
     out, code = verify(**answered)
@@ -658,7 +692,7 @@ class EvidenceTest < Minitest::Test
   def test_an_answer_does_not_cover_checks_that_were_still_missing
     assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？').last
     prove
-    assert_match(/print it and ask again: 見張り$/, verify('asonas の答え': 'このまま入れる').first)
+    assert_match(/print it and ask again: 検査, 見張り$/, verify('asonas の答え': 'このまま入れる').first)
     assert_ready(/^- asonas の答え: このまま入れる$/, 'asonas の答え': 'このまま入れる')
     assert_equal 0, verify('asonas の答え': 'このまま入れる').last
     assert_match(/print it and ask again: asonas の答え$/, verify('asonas の答え': '別の答え').first)

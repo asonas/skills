@@ -31,12 +31,14 @@ module Evidence
       @tree = Tree.new
       @findings = Evidence.findings(@tree.store, @tip)
       @faults = []
+      # What this session ran itself with success, or nil while something is missing.
+      @passed = []
     end
 
     def show
       lines = self.lines
       puts text(lines)
-      @tree.store.start(@tip, { 'kind' => 'card', 'verdict' => @verdict, 'main' => @main, 'lines' => lines, 'ok' => true })
+      @tree.store.start(@tip, { 'kind' => 'card', 'verdict' => @verdict, 'main' => @main, 'place' => @said['場所'], 'lines' => lines, 'passed' => @passed, 'ok' => true })
       0
     end
 
@@ -52,9 +54,11 @@ module Evidence
       asked = last['verdict'] == ASK
       raise Error, "#{ANSWER} is empty, and the last card asked for a decision" if asked && blank?(ANSWER)
 
-      # The counts of a check that ran once more are no reason to ask again.
+      # The line about the checks may change: GitHub can have finished since.
       expected = asked ? ['検査', ANSWER] : ['検査']
       differ = ((now.keys | last['lines'].keys) - expected).reject { |key| now[key] == last['lines'][key] }
+      differ.unshift('検査') unless last['passed'] && (last['passed'] - @passed).empty?
+      differ.unshift('場所') unless last['place'] == @said['場所']
       raise Error, "asonas has not seen this as it is now, so print it and ask again: #{differ.join(', ')}" unless differ.empty?
 
       puts "#{short} is what the last card showed, and main is still at #{@main[0, 7]}."
@@ -92,6 +96,7 @@ module Evidence
 
       stop_on_faults if @verdict == READY
       warn "evidence: not ready yet:\n  #{@faults.join("\n  ")}"
+      @passed = nil
       { '検査' => '要る検査は、まだ揃っていない' }
     end
 
@@ -117,6 +122,7 @@ module Evidence
         size = @said[key].to_s.size
         @faults << "#{key} has #{size} characters; #{LIMITS[key]} fit" if size > LIMITS[key]
       end
+      @faults << "#{ANSWER} is there, but nobody has answered this question yet" if @verdict == ASK && !blank?(ANSWER)
       seen = blank?('画像') || (File.absolute_path?(@said['画像']) && File.file?(@said['画像']))
       @faults << "画像 is not the absolute path of a file: #{@said['画像']}" unless seen
     end
@@ -163,14 +169,15 @@ module Evidence
       return '文書だけの変更で、動かした検査は無い' if @findings.needed.empty? && changed.all? { |path| Mutants.doc?(path) }
 
       @faults << 'no check is planned: evidence plan NAME...' if @findings.needed.empty?
-      passed = @findings.needed.grep_v(ON_GITHUB).filter_map do |label|
+      @passed = @findings.needed.grep_v(ON_GITHUB).filter_map do |label|
         problem = @findings.problem(label)
-        next own_check(label) unless problem
+        # Another check could be told in the same words.
+        next [own_check(label), *@findings.runs(label).last.values_at('command', 'dir', 'given')] unless problem
 
         @faults << "#{label} #{problem} at #{short}: evidence run --label '#{label}'"
         nil
       end
-      passed.empty? ? '手元で動かした検査は無い' : "#{passed.join('、')}が通った"
+      @passed.empty? ? '手元で動かした検査は無い' : "#{@passed.map(&:first).join('、')}が通った"
     end
 
     def own_check(label)
