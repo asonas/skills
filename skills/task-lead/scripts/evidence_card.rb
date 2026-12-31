@@ -172,6 +172,8 @@ module Evidence
       *before, last = @findings.runs(label)
       failed = before.reject { |run| run['ok'] }
       notes = []
+      # Only a check that is called a test claims that some test ran.
+      notes << '件数は不明' if last['tests'].nil? && label.match?(/テスト|test/i)
       notes << "#{last['skipped']} 件は飛ばした" if last['skipped'].positive?
       notes << "#{failed.size} 回落ちた後#{'、別のコマンドで' if failed.any? { |run| run['command'] != last['command'] }}" if failed.any?
       "#{label}#{" #{last['tests']} 件" if last['tests']}#{"（#{notes.join('、')}）" if notes.any?}"

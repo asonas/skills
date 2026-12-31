@@ -374,7 +374,7 @@ module Evidence
   def describe_run(record)
     return record['error'].to_s unless record['seconds']
 
-    [("#{record['tests']} tests" if record['tests']), ("#{record['skipped']} skipped" if record['skipped'].positive?),
+    [record['tests'] ? "#{record['tests']} tests" : 'no test was counted', ("#{record['skipped']} skipped" if record['skipped'].positive?),
      ("#{record['failed']} failed" if record['failed'].positive?), ('no test ran' if record['tests']&.zero?),
      ('stopped at the time limit' if record['late']), ("exit #{record['exit']}" unless record['exit']&.zero?),
      ("changed #{record['changed'].join(', ')}" unless record['changed'].empty?), "#{record['seconds']}s"].compact.join(', ')

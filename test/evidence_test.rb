@@ -459,6 +459,15 @@ class EvidenceTest < Minitest::Test
     assert_match(/only a session that muse-task started/, evidence('card', review, by: '').first)
   end
 
+  # A task runner that skips a test because nothing has changed ends well, too.
+  def test_the_card_tells_when_nobody_counted_the_tests
+    dir = prove
+    assert_match(/全テスト: no test was counted, /, assert_evidence(0, 'run', '--label', '全テスト', '--', '/usr/bin/true', dir: dir))
+    assert_evidence 0, 'plan', 'ビルド', dir: dir
+    assert_evidence 0, 'run', '--label', 'ビルド', '--', '/usr/bin/true', dir: dir
+    assert_ready(/^- 検査: 全テスト（件数は不明）、ビルドが通った/)
+  end
+
   # Otherwise the check that failed could be left out without a word.
   def test_a_dropped_check_is_shown_with_the_reason
     prove
