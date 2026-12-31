@@ -12,7 +12,7 @@
 2. `muse-task result <作った役の名前>`、PR、CI、`evidence show <先端の SHA>` を読み、選んだ検査が揃っているかを照らす。
    - CI が通った事は、その CI が動かした範囲の証拠にしかならない。
    - 作った役が「確かめていない」と書いた事は、証拠が無いものとして扱う。
-   - 画面が変わる変更には、描画して見た証拠が要る。main に入れた後の確認に回せるのは、手応えのように、人が触らないと分からない事だけにする。
+   - 画面が変わる変更には、描画して見た証拠が要る。
 3. 先端の commit だけを detached で取り出した自分の worktree で、選んだ検査を `evidence run --label <検査の名前> -- <コマンド>` で動かす。作った役の worktree には、commit されていない物が残っている事がある。
    先端の SHA に作った役の `evidence mutate` の記録があれば、動かし直さず、見つからなかったバグの扱いに同意できるかを見る。
    別のマシンで動かす検査は、そのマシンの checkout が先端の SHA で、変更が残っていない事を確かめる所まで 1 つのコマンドにして、`evidence run` に渡す。
@@ -92,11 +92,11 @@ main に前に入った変更の検査か配信がまだ動いていれば、終
 |---|---|---|---|
 | `asonas/syncstr` | PR の draft を外し、`gh pr merge <PR の番号> --merge --match-head-commit <先端の 40 桁 SHA>` でマージする | Xcode Cloud と、内部向け TestFlight への配信 | CI は Android を扱わず、iOS のテストも走らせない |
 | `asonas/YoruMimizuku` | `yarukoto merge-preview` で範囲を確かめ、main をその SHA まで早送りして push する | Xcode Cloud の iOS Archive。配信まで進むかは未確認 | GitHub の CI は無い。Windows 版は Windows のマシンでしか確かめられない |
-| `asonas/Noren` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | 無い。使っているアプリには、別に行う版の公開まで届かない | CI は無い。サイトへのログイン、Keychain の許可、Mac の再起動の後の動きは、人が実機で確かめる。Windows 版は Windows のマシンでしか確かめられない |
-| `asonas/Kikimimi` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | 無い。使っているアプリには、別に行う版の公開まで届かない | CI は無い。実際の録音、マイクと画面収録の許可、音声の機器の選択と抜き差しは、人が実機で確かめる |
+| `asonas/Noren` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | 無い。使っているアプリには、別に行う版の公開まで届かない | CI は無い。サイトへのログイン、Keychain の許可、Mac の再起動の後の動きは、実機でしか確かめられない。Windows 版は Windows のマシンでしか確かめられない |
+| `asonas/Kikimimi` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | 無い。使っているアプリには、別に行う版の公開まで届かない | CI は無い。実際の録音、マイクと画面収録の許可、音声の機器の選択と抜き差しは、実機でしか確かめられない |
 | `asonas/jellyfin-viewer` | `asonas/YoruMimizuku` と同じ | Xcode Cloud の iOS Archive。文書では、内部向け TestFlight への配信と、`services/` の preview-server と Catalog API の本番へのデプロイも動く。今も動くかは未確認。Catalog API は起動する時に本番の DB を移行する | 自動で走る検査は Archive だけで、テストは走らない。デスクトップ版の組み立てと実行は Windows のマシンでしか確かめられない |
-| `asonas/librarian` | `asonas/YoruMimizuku` と同じ | Xcode Cloud の iOS Archive。`librarian-api/` の変更では GitHub Actions の検査も動く。設定では、TestFlight への配信と、librarian-api の本番へのデプロイも動く。どちらも最後まで進むかは未確認 | iOS のテストは CI で走らない。`librarian-api/` の検査は main に入った後に走るので、同じ検査を先に手元で通す。表示の滑らかさと端末の間の同期は、人が実機で確かめる |
-| `asonas/fan-browser` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | Xcode Cloud の iOS Build と、内部向け TestFlight 用の Archive。配信まで進むかは未確認 | CI はテストを走らせない。各サービスにログインした後の表示と保存、カメラ、裏での更新は、人が実機で確かめる |
+| `asonas/librarian` | `asonas/YoruMimizuku` と同じ | Xcode Cloud の iOS Archive。`librarian-api/` の変更では GitHub Actions の検査も動く。設定では、TestFlight への配信と、librarian-api の本番へのデプロイも動く。どちらも最後まで進むかは未確認 | iOS のテストは CI で走らない。`librarian-api/` の検査は main に入った後に走るので、同じ検査を先に手元で通す。表示の滑らかさと端末の間の同期は、実機でしか確かめられない |
+| `asonas/fan-browser` | `asonas/YoruMimizuku` と同じ。`merge-preview` が断る時は、表の下のとおりにする | Xcode Cloud の iOS Build と、内部向け TestFlight 用の Archive。配信まで進むかは未確認 | CI はテストを走らせない。各サービスにログインした後の表示と保存、カメラ、裏での更新は、実機でしか確かめられない |
 
 Noren、Kikimimi、fan-browser では、main の作業フォルダに asonas の途中の変更や、ignore されていない `.worktrees/` が残っていて、`merge-preview` が断る事がある。
 断られた理由がこれだけなら、同じ事を git で読んで代える。main が merge や rebase の途中でない事、手元と origin の main が基点のままで早送りできる事、取り込む commit の一覧と差分の量である。
@@ -110,5 +110,5 @@ Noren、Kikimimi、fan-browser では、main の作業フォルダに asonas の
 - リモートの main の SHA と、その commit の check に出る検査と配信の結果を確かめる。check に出ない配信とデプロイは、確かめた方法と結果か、未確認である事を書く。待つ間は `--waiting ci` を付けて報告し、1 時間以内に報告し直す。間が空くと、番頭は待ちが途切れたと見なす。
 - 取り消された検査は合格に数えない。原因を確かめ、1 回だけ再実行する。
 - 確かめるために書いた検査のうち、リポジトリのテストに無い約束を見張る物は、テストとして足す項目を `yarukoto add` で提案し、ファイルのパスを書く。
-- 終わったら `done` で書いて番頭に知らせる。手で触って確かめてほしい事があれば、操作と期待する結果を「人間に必要な判断」に書く。
+- 終わったら `done` で書いて番頭に知らせる。[asonas に試してもらう時](walls.md) に当たる事が残れば、頼む操作と期待する結果を「人間に必要な判断」に書く。
 - 検査が落ちたら、最後に通った commit と原因を調べ、`needs-decision` で番頭に知らせる。直しと revert は実装の役が作り、同じ確認と許可を経て入れる。配信済みのビルドは revert では消えない。ほかの人やセッションの変更、認証、データの移行が絡む時は、戻し方を asonas に決めてもらう。
