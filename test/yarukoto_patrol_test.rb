@@ -161,6 +161,38 @@ class YarukotoPatrolTest < Minitest::Test
     assert_equal 1, sent.size
   end
 
+  # Two sessions that act on one answer get in each other's way.
+  def test_an_answer_that_asonas_gave_a_lead_directly_does_not_wake_the_parent
+    item(1, 'waiting', lead: 'land', notes: [['oyakata', 'A or B?'], ['asonas', 'A']])
+    land = { name: 'land', role: 'lander', state: 'idle', taken: true, closed: false, updated_at: RECENT }
+    leads(land)
+    patrol
+    assert_empty sent
+    leads(land.merge(taken: false))
+    patrol
+    assert_equal 1, sent.size
+  end
+
+  def test_a_role_held_up_by_a_dialog_wakes_the_parent_each_time_it_happens
+    item(1, 'doing', lead: 'land')
+    # asonas talks with the lander, not with the executor.
+    land = { name: 'land', role: 'lander', item: 'yk-20261210-100001-test', state: 'idle', taken: true, closed: false, updated_at: RECENT }
+    exec = land.merge(name: 'exec', role: 'executor', state: 'working', taken: false)
+    leads(land, exec)
+    patrol
+    assert_empty sent
+    leads(land, exec.merge(state: 'blocked'))
+    2.times { patrol }
+    patrol(env: { 'FAIL_LS' => '1' }, success: nil)
+    patrol
+    assert_equal 1, sent.size
+    leads(land, exec)
+    patrol
+    leads(land, exec.merge(state: 'blocked'))
+    patrol
+    assert_equal 2, sent.size
+  end
+
   def test_stopped_and_stale_leads_are_detected_once_despite_a_listing_outage
     item(1, 'doing', lead: 'one')
     item(2, 'doing', lead: 'two')

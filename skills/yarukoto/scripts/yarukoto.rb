@@ -1384,8 +1384,9 @@ module Yarukoto
   end
 
   # A doing or waiting task oyakata answers for, seen next to its lead. state
-  # is nil when there is no lead or the listing failed.
-  FlagTask = Struct.new(:data, :lead_name, :lead, :state, :speaker, :time) do
+  # is nil when there is no lead or the listing failed. roles are the open
+  # sessions with a role in it, without those that asonas is talking with.
+  FlagTask = Struct.new(:data, :lead_name, :lead, :state, :speaker, :time, :roles) do
     def older?(stamp, age)
       time - Time.parse(stamp.to_s) > age
     rescue ArgumentError
@@ -1404,6 +1405,14 @@ module Yarukoto
     def lead_summary
       "lead #{lead_name} is #{state}#{", result #{lead['result']}" if lead}"
     end
+
+    # A dialog, an error or a lost terminal holds a role until somebody comes,
+    # also when another role has taken over the item. The one in charge has
+    # flags of its own for the states in +but+.
+    def stopped_roles(but:)
+      stopped = roles.select { |role| %w[blocked error exited gone].include?(role['state']) && !(role['name'] == lead_name && but.include?(role['state'])) }
+      stopped.map { |role| "#{role['role']} #{role['name']} is #{role['state']}" }.join(', ') unless stopped.empty?
+    end
   end
 
   # status => flag => detail, or nil when the task is fine.
@@ -1419,6 +1428,7 @@ module Yarukoto
         reported = t.lead['updated_at']
         "#{t.lead_summary}, waiting for #{t.lead['waiting']} but last reported #{reported}" if t.older?(reported, LEAD_WAIT_BROKEN_AFTER)
       end,
+      'role-stopped' => ->(t) { t.stopped_roles(but: GONE_STATES + %w[blocked error]) },
       'lead-stale' => lambda do |t|
         next unless %w[working starting].include?(t.state) && !t.taken?
 
@@ -1432,6 +1442,7 @@ module Yarukoto
       # A lander takes asonas's answer in its own terminal. Any other lead gets
       # it from the parent, which can start a new one.
       'lead-gone' => ->(t) { t.lead_summary if t.lead&.dig('role') && !t.lead['closed'] && GONE_STATES.include?(t.state) },
+      'role-stopped' => ->(t) { t.stopped_roles(but: GONE_STATES) },
       'answered' => ->(t) { "#{t.speaker} replied" if ANSWERERS.include?(t.speaker) },
       'waiting-stale' => lambda do |t|
         next if ANSWERERS.include?(t.speaker) || !t.older?(t.data['updated'], WAITING_STALE_AFTER)
@@ -1481,7 +1492,9 @@ module Yarukoto
         name = data['lead'].to_s
         lead = known && known[name]
         state = lead ? lead['state'] : ('unlisted' if known && !name.empty?)
-        task = FlagTask.new(data, name, lead, state, last_spoken(body, data['id']).first, time)
+        # Nobody talks with a role in a terminal that is gone.
+        roles = known.to_h.values.select { |row| row['role'] && row['item'] == id && !row['closed'] && (!row['taken'] || GONE_STATES.include?(row['state'])) }
+        task = FlagTask.new(data, name, lead, state, last_spoken(body, data['id']).first, time, roles)
         found = checks.filter_map { |flag, check| (detail = check.call(task)) && [flag, detail] }
       end
       if (c = overview.dig(id, :conclusion)) && !c['received_at'] && (!%w[done dropped].include?(data['status']) || c['replaces'] || c['withdrawn_at'])

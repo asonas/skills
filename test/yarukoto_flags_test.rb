@@ -406,6 +406,25 @@ class YarukotoFlagsTest < Minitest::Test
     assert_equal({ lost => ['lead-gone'], cut => ['lead-stopped'] }, flagged)
   end
 
+  # The one in charge may be a lander that waits for this very role.
+  def test_a_role_that_cannot_go_on_is_flagged_although_another_is_in_charge
+    held = item('doing', lead: 'land-a')
+    asked = item('waiting', lead: 'land-b', notes: [['oyakata', '入れてよいですか']])
+    calm = item('doing', lead: 'land-c')
+    lost = item('doing', lead: 'land-d')
+    alone = item('doing', lead: 'exec-e')
+    role = ->(name, id, state, **rest) { lead(name, role: 'executor', item: id, state: state, closed: false, **rest) }
+    leads(role.call('land-a', held, 'idle', waiting: 'role'), role.call('exec-a', held, 'blocked'), role.call('perf-a', held, 'error'),
+          role.call('land-b', asked, 'blocked'),
+          role.call('land-c', calm, 'working'), role.call('exec-c', calm, 'done'), role.call('exec-old', calm, 'blocked', closed: true),
+          role.call('exec-talking', calm, 'blocked', taken: true), role.call('exec-elsewhere', 'yk-20261210-999999-test', 'blocked'),
+          role.call('land-d', lost, 'idle', waiting: 'role'), role.call('exec-d', lost, 'gone'), role.call('perf-d', lost, 'exited', taken: true),
+          role.call('exec-e', alone, 'blocked'))
+    assert_equal({ held => ['role-stopped'], asked => ['role-stopped'], lost => ['role-stopped'], alone => ['lead-stopped'] }, flagged)
+    assert_equal ['executor exec-a is blocked, executor perf-a is error', 'executor exec-d is gone, executor perf-d is exited'],
+                 [held, lost].map { |id| flags.find { |row| row[1] == id }.last }
+  end
+
   def test_flags_each_later_open_item_that_repeats_a_title_or_url
     first = item('todo', title: '下期総会（10月または11月）の録画を見て労務領域の方向性を確認する', owner: 'asonas')
     second = item('proposed', title: '下期総会の録画を見て労務領域の方向性を確認する')

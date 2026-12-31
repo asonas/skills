@@ -57,6 +57,7 @@ asonas のやることは yarukoto の項目として集まり、親方はその
 
 - `as.asonas.yarukoto-watch`: 外の変化と新着の見回り。未登録なら、yarukoto の SKILL.md の「定期実行」の手順で登録してよいか asonas に聞く。
 - `as.asonas.oyakata-patrol`: 定期的な巡回。登録済みなら `/loop` を勧めず、受信待ちを 1 つ保つ。
+  登録されているコマンドが `yarukoto patrol --plist` の物と違えば、古い版が動き続けている。登録し直してよいか asonas に聞く。
   未登録なら、「定期実行」の手順で登録するか、`/loop 30m /asonas:<呼び出されたスキル>` で巡回するかを asonas に聞く。
 
 未登録と判断するのは、サービスが見つからないと出た時だけにする。サンドボックスの中では、登録済みでも何も出ずに失敗したり、権限のエラーになったりする。
@@ -92,6 +93,8 @@ asonas は親方を通さずにリードと話すことがあるので、覚え�
   続きが要れば `todo` に戻す。asonas 本人が進めている作業に見えれば、`owner: asonas` を付けてよいか聞く。
 - `lead-stopped`: 完了通知が届かないまま止まったリード。説明に `waiting for ci` か `waiting for review` があれば待ちが途切れているので、`muse-task say` で PR の今の状態を読んで待ち直すように頼む。無ければ、通知が届いた時と同じに扱う。
   リードが `--waiting` を付け忘れた待ちもここに出る。`muse-task ls --json` の `doing` が CI やレビューの待ちなら、付けて報告し直すように頼む。
+- `role-stopped`: 確認の画面、エラー、端末の終了で進めなくなった役。項目の `lead` ではない役も出る。`blocked` なら `waits for a confirmation` の知らせと、ほかは `lead-stopped` か `lead-gone` と同じに調べる。
+  この印で扱うのは、止まった役だけにする。項目の状態を変えるか、`done` にするかは、`lead` の状態で決める。
 - `lead-stale`: 長く報告が無いリード。結果ファイルと画面を確かめ、止まっていれば `muse-task say` で声をかける。
 - `concluded`: 旧版の相談で届いた記録。`yarukoto talk result <id>` で原文と訂正・取り消しを読み、未処理の回答を拾う。以前の許可は実行に使わない。
 - `answered`: 答えが届いた項目。下の `waiting` のタスクの手順で再開する。

@@ -86,18 +86,18 @@ module Yarukoto
       items.each do |id, data, body|
         lead = known && known[data['lead']]
         # Nobody talks with a role in a terminal that is gone.
-        next if lead && lead['taken'] && !(lead['role'] && GONE_STATES.include?(lead['state']))
+        taken = lead && lead['taken'] && !(lead['role'] && GONE_STATES.include?(lead['state']))
 
         status = Yarukoto.effective_status(data, date: time.to_date)
         speaker, *text = Yarukoto.last_spoken(body, id)
         asked = speaker == 'oyakata' && %w[waiting proposed].include?(status)
         Array(flags[id]).each do |row|
           flag = row['flag']
-          next if flag == 'waiting-stale' || (flag == 'duplicate' && asked)
-          reason = flag.start_with?('lead-') ? 'lead' : flag
+          next if flag == 'waiting-stale' || (flag == 'duplicate' && asked) || (taken && flag != 'role-stopped')
+          reason = flag.start_with?('lead-', 'role-') ? 'lead' : flag
           keys << key(reason, id, flag, row['detail'], flag == 'answered' ? text : nil)
         end
-        next if asked || %w[snoozed done dropped].include?(status)
+        next if taken || asked || %w[snoozed done dropped].include?(status)
 
         if Yarukoto.area_of(data) == UNSORTED
           keys << key('unsorted', id, status, speaker, text)
