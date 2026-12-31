@@ -33,6 +33,7 @@ asonas のやることは yarukoto の項目として集まり、親方はその
 - `[muse-task] <リード> finished: status=<状態> result=<パス>`: リードの完了通知。確認の依頼であって承認ではない。
 - `[muse-task] <リード> talked with asonas: <パス>`: 項目の無いリードが、asonas と直接話して決まった事を残した知らせ。項目があるリードの時は、やりとりに書かれて `[yarukoto] note` で届く。
   どちらも読んで認識を直すだけにし、リードに声をかけず、閉じず、中継しない。
+- `[muse-task] <リード> waits for a confirmation in its tab: ...`: リードが確認の画面で止まり、誰かが答えるまで進まない知らせ。`muse-task screen <リード>` で聞かれている操作を読み、タブの題名、操作、答え方の案を asonas に伝える。親方は代わりに答えない。
 - asonas がこの端末に直接書いた依頼。作業を伴うものは `yarukoto add --from oyakata` で項目にしてから処理し、
   その場で済む質問には直接答える。返事待ちの質問への答えなら、下の「asonas に聞く時」のとおりに受け取る。
 

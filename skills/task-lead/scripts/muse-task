@@ -64,6 +64,7 @@ a note on the lead's open yarukoto item, or in talk.md in its task folder when
 it has none. The parent is told even while the lead is taken. "none" means that
 nothing needs recording. start gives each lead hooks that notice text sent by
 neither start nor say, and ask for --talk once if the lead stops without it.
+Another hook tells the parent when a confirmation in its tab stops the lead.
 While a lead is taken, say and trust fail, close fails until its terminal has
 ended, and notify sends nothing.
 The parent reads an inbox because text sent to its pane would be joined to,
@@ -147,7 +148,7 @@ hook_settings() {
     # shows no suggested replies: the answer to the lander has to be asonas's.
     jq -nc --arg c "$command" --arg g "$guard" --arg role "$ROLE" '
         [{hooks: [{type: "command", command: $c, timeout: 10}]}] as $h
-        | {hooks: {UserPromptSubmit: $h, Stop: $h}}
+        | {hooks: {UserPromptSubmit: $h, Stop: $h, Notification: ($h | map(.matcher = "permission_prompt"))}}
         | if $role == "" then . else .promptSuggestionEnabled = false | .hooks.PreToolUse = [{matcher: "SendMessage",
             hooks: [{type: "command", command: $g, timeout: 10, onFailure: "block"}]}] end
         | if $role == "" or $role == "lander" then . else .autoMode = {hard_deny: ["$defaults",
@@ -591,6 +592,10 @@ cmd_hook() {
                 ("asonas がこの端末で直接書いた内容の記録がまだありません。依頼の変更、決まった事、成果物の変化があれば、"
                  + "muse-task report \($name) --doing \"<今していること>\" --talk \"<1〜3 行>\" で記録してください。"
                  + "雑談や質問だけなら --talk none を付けてください。この確認は 1 回だけです。")}' ;;
+        Notification)
+            # Nobody sits in front of the tab, and the patrol looks only twice an hour.
+            [ -e "$1/taken" ] || cmd_tell --once \
+                "[muse-task] $(basename "$1") waits for a confirmation in its tab: $(printf '%s' "$input" | jq -r '.message // "" | .[:200]')" ;;
     esac
 }
 

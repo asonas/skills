@@ -226,6 +226,19 @@ for bad in '' "$(printf '1\n2\n3\n4')"; do
 done
 "$script" release "$lead" > /dev/null
 
+# A confirmation in its tab stops a lead, and nobody sits in front of it.
+confirm() {
+    jq -nc '{hook_event_name: "Notification", notification_type: "permission_prompt", message: "Claude needs your permission to use Bash"}' \
+        | sh -c "$(printf '%s' "$settings" | jq -r '.hooks.Notification[] | select(.matcher == "permission_prompt") | .hooks[0].command')"
+}
+"$script" inbox > /dev/null
+[ -z "$(confirm)" ] || fail "the hook wrote output"
+[ "$("$script" inbox)" = "[muse-task] $lead waits for a confirmation in its tab: Claude needs your permission to use Bash" ] || fail "parent not told that a lead is held up"
+"$script" take "$lead" > /dev/null
+confirm
+[ -z "$("$script" inbox)" ] || fail "parent told although asonas works in the tab"
+"$script" release "$lead" > /dev/null
+
 # A failing hook never holds the lead up.
 sh -c "$(printf '%s' "$settings" | jq -r '.hooks.Stop[0].hooks[0].command')" < /dev/null > "$tmp/out" || fail "hook failed on empty input"
 [ ! -s "$tmp/out" ] || fail "hook wrote output on empty input"
