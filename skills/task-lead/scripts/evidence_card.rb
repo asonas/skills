@@ -10,7 +10,9 @@ module Evidence
     NOT_YET = 'まだ入れない'
     FIRST = %w[変更 場所 入ると動く物 間違っていたら 確かめた 見ていない].freeze
     NEEDED = { READY => FIRST, ASK => [*FIRST, '問い'], NOT_YET => %w[変更 理由] }.freeze
-    OPTIONAL = %w[画像 試すなら こちらで決めた事].freeze
+    # What asonas said to the question of the last card.
+    ANSWER = 'asonas の答え'
+    OPTIONAL = ['画像', '試すなら', 'こちらで決めた事', ANSWER].freeze
     # asonas decides within seconds, so a line has to be taken in at one look.
     LIMITS = Hash.new(90).merge('変更' => 50, '問い' => 150, '試すなら' => 200).freeze
     NONE = /\A(?:なし|無し|無い|ない)。?\z/
@@ -47,13 +49,16 @@ module Evidence
       raise Error, "the last card was #{last['verdict']}" if last['verdict'] == NOT_YET
       raise Error, 'main has moved since the last card, so print it and ask again' unless last['main'] == @main
 
+      asked = last['verdict'] == ASK
+      raise Error, "#{ANSWER} is empty, and the last card asked for a decision" if asked && blank?(ANSWER)
+
       # The counts of a check that ran once more are no reason to ask again.
-      differ = (now.keys | last['lines'].keys).reject { |key| key == '検査' || now[key] == last['lines'][key] }
-      differ &= ['変更'] if last['verdict'] == ASK
+      expected = asked ? ['検査', ANSWER] : ['検査']
+      differ = ((now.keys | last['lines'].keys) - expected).reject { |key| now[key] == last['lines'][key] }
       raise Error, "asonas has not seen this as it is now, so print it and ask again: #{differ.join(', ')}" unless differ.empty?
 
       puts "#{short} is what the last card showed, and main is still at #{@main[0, 7]}."
-      puts 'That card asked for a decision: go on only if the answer was to let this in.' if last['verdict'] == ASK
+      puts 'That card asked for a decision: go on only if the answer was to let this in.' if asked
       0
     end
 

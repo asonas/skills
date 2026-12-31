@@ -633,15 +633,34 @@ class EvidenceTest < Minitest::Test
     assert_match(/no card was printed/, verify.first)
   end
 
-  # The answer to a question may be to let the change in as it is.
+  # The answer to a question may be to let the change in as it is, and that
+  # answer is all that may be new since the question.
   def test_verify_accepts_the_answer_to_a_question
-    prove
-    assert_equal 0, card(判定: '判断が必要', 見ていない: '本物の電車での通信', 問い: 'このまま入れてよいですか？').last
-    out, code = verify(見ていない: '本物の電車での通信。asonas が、このまま入れると決めた')
+    dir = prove
+    asked = { 見ていない: '本物の電車での通信' }
+    answered = asked.merge('asonas の答え': '電車で見ないまま入れる')
+    assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？', **asked).last
+    assert_match(/asonas の答え is empty/, verify(**asked).first)
+    out, code = verify(**answered)
     assert_equal 0, code, out
     assert_match(/go on only if the answer was to let this in/, out)
-    assert_match(/print it and ask again: 変更/, verify(変更: '会員は 100 円を超えると 20 円引きになる').first)
+    { 変更: '20 円引きになる', 入ると動く物: '本番の DB を移行する', 間違っていたら: '戻せない', 見ていない: '返品の時の値段' }.each do |line, other|
+      assert_match(/print it and ask again: #{line}$/, verify(**answered, line => other).first)
+    end
     assert_equal 0, card(判定: 'まだ入れない', 理由: 'x').last
-    assert_match(/the last card was まだ入れない/, verify.first)
+    assert_match(/the last card was まだ入れない/, verify(**answered).first)
+
+    assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？', **asked).last
+    assert_equal 1, plant(dir, CODE.sub('> 100', '> 101')).last
+    assert_match(/print it and ask again: 見張り$/, verify(**answered, 見張り: '1 円の違いで困る人はいない').first)
+  end
+
+  def test_an_answer_does_not_cover_checks_that_were_still_missing
+    assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？').last
+    prove
+    assert_match(/print it and ask again: 見張り$/, verify('asonas の答え': 'このまま入れる').first)
+    assert_ready(/^- asonas の答え: このまま入れる$/, 'asonas の答え': 'このまま入れる')
+    assert_equal 0, verify('asonas の答え': 'このまま入れる').last
+    assert_match(/print it and ask again: asonas の答え$/, verify('asonas の答え': '別の答え').first)
   end
 end
