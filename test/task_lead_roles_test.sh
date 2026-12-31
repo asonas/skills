@@ -112,6 +112,7 @@ for role in researcher executor perf lander; do
     sed -n 's/^- \(.*\.md\)$/\1/p' "$tmp/launch" > "$tmp/files"
     [ -s "$tmp/files" ] || fail "$role has nothing to read"
     while read -r file; do [ -f "$file" ] || fail "$role is sent to a missing file: $file"; done < "$tmp/files"
+    [ -x "$(sed -n 's/^Evidence: //p' "$tmp/launch")" ] || fail "$role cannot run evidence"
     case "$role" in researcher|lander)
         if grep -q 'task-lead/SKILL.md$' "$tmp/files"; then fail "$role reads how to write code"; fi ;;
     esac

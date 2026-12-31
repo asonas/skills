@@ -167,7 +167,7 @@ role_prefix() {
 role_files() {
     local refs="$SKILL_DIR/references"
     case "$1" in executor|perf) echo "- $SKILL_DIR/SKILL.md" ;; esac
-    printf -- '- %s\n' "$refs/session.md" "$refs/roles.md"
+    printf -- '- %s\n' "$refs/session.md" "$refs/roles.md" "$refs/walls.md"
     [ "$1" = executor ] || echo "- $refs/$1.md"
 }
 
@@ -305,7 +305,8 @@ cmd_start() {
 $(role_files "$ROLE")
 Role: ${ROLE}
 Name: ${name}
-Item: ${ITEM}"
+Item: ${ITEM}
+Evidence: ${SKILL_DIR}/scripts/evidence"
     fi
     [ "$HAS_TITLE$ROLE" = 0 ] || printf '%s\n' "$label" > "$dir/title"
     printf '%s\n' "$2" > "$dir/task.md"
