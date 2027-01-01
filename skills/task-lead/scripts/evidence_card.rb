@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative 'evidence_exposure'
+require_relative 'evidence_unasked'
+
 module Evidence
   # The message that asks asonas whether a change may enter main. What a
   # machine can know comes from the records and from GitHub, and only that may
@@ -13,7 +16,9 @@ module Evidence
     NEEDED = { READY => FIRST, ASK => [*FIRST, '問い'], NOT_YET => ['変更', '理由', '直し方', '次', TO_DO] }.freeze
     # What asonas said to the question of the last card.
     ANSWER = 'asonas の答え'
-    OPTIONAL = ['画像', '試すなら', 'こちらで決めた事', ANSWER].freeze
+    # Why this may enter main before asonas has seen the card.
+    UNASKED = '聞かない理由'
+    OPTIONAL = ['画像', '試すなら', 'こちらで決めた事', ANSWER, UNASKED].freeze
     # asonas decides within seconds, so a line has to be taken in at one look.
     LIMITS = Hash.new(90).merge('変更' => 50, '問い' => 150, '試すなら' => 200).freeze
     NONE = /\A(?:なし|無し|無い|ない)。?\z/
@@ -62,8 +67,9 @@ module Evidence
       differ.unshift('場所') unless last['place'] == @said['場所']
       raise Error, "asonas has not seen this as it is now, so print it and ask again: #{differ.join(', ')}" unless differ.empty?
 
+      @tree.store.start(@tip, { 'kind' => 'verify', 'verdict' => @verdict, 'unasked' => @unasked, 'lines' => now, 'ok' => true })
       puts "#{short} is what the last card showed, and main is still at #{@main[0, 7]}."
-      puts 'That card asked for a decision: go on only if the answer was to let this in.' if asked
+      puts @unasked ? 'That card asked nothing: bring this in now, and tell asonas afterwards.' : 'That card asked: go on only if the answer was to let this in.'
       0
     end
 
@@ -71,7 +77,7 @@ module Evidence
 
     def text(lines)
       question = case @verdict
-                 when READY then ready_question
+                 when READY then @unasked ? unasked : ready_question
                  when ASK then @said['問い']
                  end
       ["**#{@verdict}** #{name}: #{lines['変更']}", '', *lines.except('変更').map { |key, line| "- #{key}: #{line}" }, *(['', question] if question)].join("\n")
@@ -86,8 +92,23 @@ module Evidence
       shown = @said.slice('変更', '入ると動く物', '間違っていたら', '確かめた')
       OPTIONAL.each { |key| shown[key] = @said[key] unless blank?(key) }
       shown['見ていない'] = unseen
-      shown.merge(facts)
+      shown.merge!(facts)
+      doubts = self.doubts
+      @unasked = [@verdict == READY, trial.tried?, given(UNASKED), !given('問い'), doubts.empty?].all?
+      @unasked ? shown : shown.except(UNASKED).merge(doubts)
     end
+
+    # What asonas has to see first, where a change may go in unasked.
+    def doubts
+      return {} unless @main && trial.tried?
+
+      found = Exposure.found(@main, @tip, dir: @tree.top)
+      warn "evidence: everybody would see these:\n  #{found.join("\n  ")}" if found.size > 3
+      { '私的かもしれない物' => ([*found.first(3), *("ほか #{found.size - 3} 件" if found.size > 3)].join('、') if found.any?),
+        '聞く理由' => ("聞かずに入れる試しは止まっている。#{trial.closed}" if trial.closed && given(UNASKED)) }.compact
+    end
+
+    def trial = @trial ||= Unasked.new(@tree, @main)
 
     # Nothing is asked here, so the card has to tell how the change goes on
     # without an answer, and where to object to a fix that was not asked about.
@@ -108,6 +129,10 @@ module Evidence
       warn "evidence: not ready yet:\n  #{@faults.join("\n  ")}"
       @passed = nil
       { '検査' => '要る検査は、まだ揃っていない' }
+    end
+
+    def unasked
+      "聞かずに #{name} の main に入れます。試しの #{trial.landed.size + 1} 件目です。先に聞いてほしかった時は、番頭に伝えてください。"
     end
 
     def ready_question

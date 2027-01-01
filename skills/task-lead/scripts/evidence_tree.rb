@@ -116,8 +116,11 @@ module Evidence
 
     def forget_old
       Dir[File.join(path, '*/')].each do |folder|
-        old = File.basename(folder).match?(/\A\h{40}\z/) && File.mtime(folder) < Time.now - (KEEP_DAYS * 86_400)
-        FileUtils.rm_r(folder) if old
+        commit = File.basename(folder)
+        next unless commit.match?(/\A\h{40}\z/) && File.mtime(folder) < Time.now - (KEEP_DAYS * 86_400)
+
+        # These are counted for as long as the trial goes on.
+        FileUtils.rm_r(folder) if records(commit).none? { |record| record['unasked'] }
       end
     end
 

@@ -5,6 +5,7 @@ require 'json'
 require 'minitest/autorun'
 require 'open3'
 require 'rbconfig'
+require 'socket'
 require 'tmpdir'
 
 # What evidence may call ready, and what it must never do to somebody's files.
@@ -40,6 +41,7 @@ class EvidenceTest < Minitest::Test
   def setup
     @tmp = File.realpath(Dir.mktmpdir('evidence-test'))
     @repo = File.join(@tmp, 'widget')
+    @on_github = 'widget'
     FileUtils.mkdir_p([@repo, File.join(@tmp, 'bin'), File.join(@tmp, 'github')])
     key = File.join(@tmp, 'key')
     system('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'asonas', '-f', key, exception: true)
@@ -102,7 +104,7 @@ class EvidenceTest < Minitest::Test
     File.chmod(0o755, path)
   end
 
-  def github(path, answer) = File.write(File.join(@tmp, 'github', "repos/asonas/widget/#{path}".tr('/', '_')), JSON.generate(answer))
+  def github(path, answer) = File.write(File.join(@tmp, 'github', "repos/asonas/#{@on_github}/#{path}".tr('/', '_')), JSON.generate(answer))
 
   def main_is(commit) = github('git/ref/heads/main', 'object' => { 'sha' => commit })
 
@@ -117,7 +119,7 @@ class EvidenceTest < Minitest::Test
   end
 
   def evidence(*args, dir: @repo, by: 'land-widget')
-    out, err, status = Open3.capture3({ 'PATH' => "#{@tmp}/bin:#{ENV['PATH']}", 'LC_ALL' => 'C', 'MUSE_TASK_SELF' => by }, RbConfig.ruby, SCRIPT, *args, chdir: dir)
+    out, err, status = Open3.capture3({ 'PATH' => "#{@tmp}/bin:#{ENV['PATH']}", 'LC_ALL' => 'C', 'MUSE_TASK_SELF' => by, 'CLAUDE_CONFIG_DIR' => @tmp }, RbConfig.ruby, SCRIPT, *args, chdir: dir)
     [out + err, status.exitstatus]
   end
 
@@ -184,6 +186,37 @@ class EvidenceTest < Minitest::Test
     assert_evidence 0, 'run', '--label', '全テスト', *ruby('price_test.rb'), dir: dir
     assert_evidence 0, 'mutate', '--base', @base, *ruby('price_test.rb'), dir: dir
     dir
+  end
+
+  # The repository where a change may enter main before asonas has seen the card.
+  def in_noren
+    @on_github = 'Noren'
+    git('remote', 'set-url', 'origin', 'git@github.com:asonas/Noren.git')
+    main_is(@base)
+    checks({})
+    allow(JSON.parse(assert_evidence(0, 'unasked')[/^".*"$/]))
+  end
+
+  # What asonas has allowed in auto mode.
+  def allow(*rules) = File.write(File.join(@tmp, 'settings.json'), JSON.generate('autoMode' => { 'allow' => ['$defaults', *rules] }))
+
+  def unasked(**changes) = { 聞かない理由: '値段の計算だけで、認証、データ、配布に触れない' }.merge(changes)
+
+  # Puts the change on top of others that went in unasked, longer ago than
+  # records are kept.
+  def landed_unasked(count)
+    count.times do |number|
+      @base = git('commit-tree', '-p', @base, '-m', "Change #{number}", "#{@base}^{tree}")
+      folder = File.join(@repo, '.git/evidence', @base)
+      FileUtils.mkdir_p(folder)
+      File.write(File.join(folder, '0001.json'), JSON.generate('id' => 1, 'kind' => 'verify', 'commit' => @base, 'at' => "2026-11-#{10 + number}T10:00:00+09:00",
+                                                               'unasked' => true, 'lines' => { '変更' => "#{number} 番目の変更" }))
+      File.utime(Time.at(0), Time.at(0), folder)
+    end
+    git('rebase', '-q', @base)
+    @tip = git('rev-parse', 'HEAD')
+    main_is(@base)
+    checks({})
   end
 
   def plant(dir, text, note: 'a bug', check: ruby('price_test.rb'), path: 'price.rb', minutes: '10')
@@ -709,6 +742,95 @@ class EvidenceTest < Minitest::Test
     assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？', **asked).last
     assert_equal 1, plant(dir, CODE.sub('> 100', '> 101')).last
     assert_match(/print it and ask again: 見張り$/, verify(**answered, 見張り: '1 円の違いで困る人はいない').first)
+  end
+
+  def test_only_noren_takes_a_change_in_unasked
+    prove
+    assert_ready(/^widget の main に、.*してよいですか？\n\z/, **unasked)
+    assert_match(/go on only if the answer was to let this in/, verify(**unasked).first)
+    in_noren
+    assert_ready(/^Noren の main に、.*してよいですか？\n\z/)
+    assert_match(/print it and ask again: 聞かない理由$/, verify(**unasked).first)
+    # What is left of the template, or of a question, gives no reason.
+    assert_ready(/してよいですか？\n\z/, **unasked(聞かない理由: 'なし'))
+    assert_ready(/してよいですか？\n\z/, **unasked(問い: '端数は切り捨てでよいですか？'))
+
+    out = assert_ready(/^- 聞かない理由: 値段の計算だけ.*\n\n聞かずに Noren の main に入れます。試しの 1 件目です。.*\n\z/m, **unasked)
+    refute_match(/してよいですか/, out)
+    assert_match(/That card asked nothing/, verify(**unasked).first)
+  end
+
+  def test_what_went_in_unasked_stays_listed
+    in_noren
+    prove
+    assert_ready(/聞かずに/, **unasked)
+    verify(**unasked)
+    refute_match(/#{@tip[0, 7]}/, assert_evidence(0, 'unasked'))
+    git('update-ref', 'refs/remotes/origin/main', @tip)
+    # Somebody finds a fault in it afterwards.
+    card(**waiting)
+    assert_match(/\t#{@tip[0, 7]}\tまだ知らせていない\t会員は 100 円を超えると.*\t値段が 10 円ずれる/, assert_evidence(0, 'unasked'))
+    assert_match(/\t#{@tip[0, 7]}\t知らせた\t/, assert_evidence(0, 'unasked', '--told', @tip[0, 7]))
+
+    # Auto mode may refuse the push, and then asonas is asked after all.
+    assert_ready(/してよいですか？\n\z/)
+    assert_match(/go on only if the answer was to let this in/, verify.first)
+    refute_match(/#{@tip[0, 7]}/, assert_evidence(0, 'unasked'))
+  end
+
+  def test_what_everybody_could_read_is_asked_about
+    in_noren
+    machine = Socket.gethostname[/\A[^.]+/]
+    shown = ["#{Dir.home}/plan.md", machine, '192.168.7.20', '100.101.102.103', 'nas.asonas.ts.net', 'yk-20270101-000000-mac', 'git@git.widget.local', '-----BEGIN OPENSSH PRIVATE KEY']
+    harmless = ['/Users/someone/plan.md', '127.0.0.1', '10.0.26100.0', 'nas.example.ts.net', 'asonas@mail.example', 'git@github.com', 'icon@2x.png', 'token = "private-error-token"']
+    commit('Keep some notes', 'notes.md' => [*shown, *harmless, 'Ask 192.168.7.21.', 'token = "asonas1234asonas5678"', 'password=asonas12'].join("\n"))
+    # What is gone at the tip stays in the history.
+    commit('Forget the notes', 'notes.md' => nil)
+    commit('Rename the script', 'old.sh' => nil, '192.168.7.22.sh' => "echo old\n")
+    commit("Tell where: #{Dir.home}/why.md", 'icon.ico' => "\0")
+    git('commit', '-q', '--amend', '--no-edit', '--author', 'asonas <asonas@widget.local>')
+    @tip = git('rev-parse', 'HEAD')
+    checks({})
+
+    out, = card(判定: '判断が必要', 問い: 'このまま入れてよいですか？')
+    [*shown, '192.168.7.21（', '192.168.7.22（', 'token = "aso…', 'password=aso…', "#{Dir.home}/why.md（commit の説明", 'asonas@widget.local', '中を読めないファイル（icon.ico'].each { |value| assert_includes out, value }
+    [*harmless, 'asonas1234', 'asonas12'].each { |value| refute_includes out, value }
+    prove
+    assert_ready(/^- 私的かもしれない物: .*、ほか \d+ 件\n\n.*してよいですか？$/, **unasked(見張り: '絵は動きに関わらない'))
+  end
+
+  def test_everything_is_asked_about_until_asonas_has_allowed_it
+    in_noren
+    prove
+    assert_ready(/聞かずに/, **unasked)
+    allow('Reading github.com/asonas/Noren is allowed')
+    assert_match(/print it and ask again: .*聞く理由/, verify(**unasked).first)
+    assert_ready(/^- 聞く理由: .*例外が無い\n\n.*してよいですか？\n\z/, **unasked)
+    File.delete(File.join(@tmp, 'settings.json'))
+    assert_ready(/^- 聞く理由: .*例外が無い\n\n.*してよいですか？\n\z/, **unasked)
+  end
+
+  def test_everything_is_asked_about_after_ten_changes
+    in_noren
+    landed_unasked(9)
+    prove
+    assert_ready(/試しの 10 件目です/, **unasked)
+    verify(**unasked)
+    # In main on GitHub, before anything was fetched here.
+    main_is(@tip)
+    @tip = commit('Tell about the price', 'README.md' => "Members pay less.\n")
+    checks({})
+    assert_evidence 0, 'run', '--label', '全テスト', *ruby('price_test.rb'), dir: checkout
+    assert_ready(/^- 聞く理由: .*10 件を入れ終えた\n\n.*してよいですか？\n\z/, **unasked)
+  end
+
+  def test_everything_is_asked_about_after_the_first_regret
+    in_noren
+    prove
+    assert_ready(/聞かずに/, **unasked)
+    assert_evidence 0, 'unasked', '--stop', '返品の値段が変わった'
+    assert_match(/print it and ask again: .*聞く理由/, verify(**unasked).first)
+    assert_ready(/^- 聞く理由: .*返品の値段が変わった\n\n.*してよいですか？\n\z/, **unasked)
   end
 
   def test_an_answer_does_not_cover_checks_that_were_still_missing

@@ -22,6 +22,7 @@ module Evidence
            evidence show [COMMIT]
            evidence card REVIEW
            evidence verify REVIEW
+           evidence unasked [--told COMMIT,...] [--stop WHY]
 
     plan     records what the change needs, before you check it. A NAME is the --label of a
              run, or "CI: <name>" for a check on GitHub. The plan also holds for your later
@@ -36,6 +37,10 @@ module Evidence
     card     prints the message that asks asonas, from the Lander's review-<commit>.md, the
              records and GitHub, or says what is missing.
     verify   tells whether the last card still holds. Run it right before the change enters main.
+    unasked  lists the changes that entered main here before asonas had seen their card, and
+             whether asonas was told about them since, which --told records. A review with
+             聞かない理由 gets a card that asks nothing only in asonas/Noren, ten times, and while
+             asonas's auto mode settings hold the exception for it. --stop ends that at once.
     card and verify need GitHub and the keys of signatures, which a sandbox may hide.
 
     A bug is caught when a test fails, and missed when COMMAND passes. Other endings prove
@@ -353,6 +358,28 @@ module Evidence
 
   def verify(argv) = review(argv).verify
 
+  def unasked(argv)
+    stop = nil
+    told = []
+    rest = OptionParser.new do |parser|
+      parser.on('--told COMMITS', Array) { |v| told = v }
+      parser.on('--stop WHY') { |v| stop = v.strip }
+    end.parse(argv)
+    raise Error, "unexpected #{rest.first}" unless rest.empty?
+    raise Error, '--stop has to tell what went wrong' if stop&.empty?
+
+    require_relative 'evidence_unasked'
+    trial = Unasked.new(Tree.new)
+    raise Error, 'every change is asked about here' unless trial.tried?
+
+    told.each { |commit| trial.tell(commit) }
+    trial.stop(stop) if stop
+    puts trial.landed.map { |change| describe_unasked(change, trial.told?(change)) }
+    puts trial.closed ? "every change is asked about now: #{trial.closed}" : 'the next change may go in unasked, too'
+    puts "only asonas may start this, on this Mac alone, with these words in autoMode.allow of #{trial.settings}:", JSON.generate(trial.exception) unless trial.allowed?
+    0
+  end
+
   def review(argv)
     raise Error, 'name one review file' unless argv.size == 1
 
@@ -369,6 +396,11 @@ module Evidence
     when 'plan' then "#{head}\t#{[*record['needs'], *record['drops'].map { |label, why| "without #{label}: #{why}" }].join(', ')}"
     else "#{head}\t#{record['verdict']}"
     end
+  end
+
+  def describe_unasked(change, told)
+    what, *more = change['lines'].values_at('変更', '間違っていたら', 'こちらで決めた事')
+    [change['at'][0, 10], change['commit'][0, 7], told ? '知らせた' : 'まだ知らせていない', what, *more.compact].join("\t")
   end
 
   def describe_run(record)
@@ -437,7 +469,7 @@ module Evidence
     # Without a locale the names in Japanese arrive as bare bytes.
     name, *rest = argv.map { |word| word.dup.force_encoding(Encoding::UTF_8) }
     case name
-    when 'plan', 'run', 'mutate', 'plant', 'show', 'card', 'verify' then send(name, rest)
+    when 'plan', 'run', 'mutate', 'plant', 'show', 'card', 'verify', 'unasked' then send(name, rest)
     when nil, 'help', '-h', '--help'
       puts USAGE
       name ? 0 : 2
