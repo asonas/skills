@@ -29,6 +29,7 @@ description: asonas の個人開発を任された親セッションとして、
 | `asonas/jellyfin-viewer` | 手元の commit まで |
 | `asonas/librarian` | 手元の commit まで |
 | `asonas/fan-browser` | 手元の commit まで |
+| `asonas/weblog.ason.as` | 手元の commit まで |
 
 表に加える前からリードが進めている変更は、ほかのリポジトリと同じ手順で終える。
 
