@@ -55,7 +55,8 @@ Usage:
                                       Print the parent's Rex pane, or make this pane the parent
   muse-task tell [--once] <text>      Leave one line; --once skips an identical unread line
   muse-task inbox-pending             Print pending and the file number, or empty, without consuming notices
-  muse-task inbox [--wait]            Print and empty the inbox; --wait blocks until it has a line
+  muse-task inbox [--wait]            Print and empty the inbox; --wait blocks until it has a line, and
+                                      where there is no launchd, runs yarukoto patrol every 10 minutes
 
 <repo> is a path, or a name or owner/name known to ghq.
 --title sets the sidebar label (also accepted by run).
@@ -787,13 +788,20 @@ cmd_inbox_pending() {
 # Only the newest reader waits, so that one left over from an earlier parent
 # cannot take the lines.
 cmd_inbox() {
-    local inbox="$STATE_DIR/inbox" reader="$STATE_DIR/inbox.reader" taken="$STATE_DIR/inbox.$$"
+    local inbox="$STATE_DIR/inbox" reader="$STATE_DIR/inbox.reader" taken="$STATE_DIR/inbox.$$" patrol=$SECONDS failed=0
     case "$*" in ""|--wait) ;; *) usage >&2; exit 2 ;; esac
     mkdir -p "$STATE_DIR"
     if [ "$*" = --wait ]; then
         echo "$$" > "$reader"
         while [ ! -s "$inbox" ]; do
-            sleep 1
+            # launchd runs the patrol on a Mac. Elsewhere it runs while the parent waits.
+            if [ "$SYSTEM" != Darwin ] && [ "$SECONDS" -ge "$patrol" ]; then
+                patrol=$((SECONDS + ${MUSE_TASK_PATROL_SECONDS:-600}))
+                if "$YARUKOTO" patrol >> "$STATE_DIR/patrol.log" 2>&1; then failed=0; else failed=$((failed + 1)); fi
+                [ "$failed" -lt 3 ] || { echo "[yarukoto] patrol failed $failed times in a row; see $STATE_DIR/patrol.log"; return; }
+            else
+                sleep 1
+            fi
             [ "$(cat "$reader")" = "$$" ] || { echo "another reader is waiting"; return; }
         done
     fi

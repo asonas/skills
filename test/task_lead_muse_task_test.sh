@@ -361,6 +361,23 @@ if "$script" inbox-pending --wait > /dev/null 2>&1; then fail "inbox-pending too
 "$script" tell --once '[yarukoto] patrol' 2> /dev/null
 [ "$("$script" inbox)" = '[yarukoto] patrol' ] || fail "read patrol suppressed the next one"
 
+# Where there is no launchd, whoever waits also looks for new work.
+mkdir -p "$tmp/linux"
+printf '#!/bin/sh\necho Linux\n' > "$tmp/linux/uname"
+printf '#!/bin/sh\necho "$*" >> "%s/patrols"; echo "[yarukoto] patrol" >> "$MUSE_TASK_STATE/inbox"\n' "$tmp" > "$tmp/linux/yarukoto"
+chmod +x "$tmp/linux/uname" "$tmp/linux/yarukoto"
+[ "$(PATH="$tmp/linux:$PATH" MUSE_TASK_YARUKOTO="$tmp/linux/yarukoto" "$script" inbox --wait)" = '[yarukoto] patrol' ] || fail "no patrol without launchd"
+[ "$(cat "$tmp/patrols")" = patrol ] || fail "the patrol ran $(wc -l < "$tmp/patrols") times"
+printf '#!/bin/sh\necho new > "$MUSE_TASK_STATE/inbox.reader"; echo hello >> "$MUSE_TASK_STATE/inbox"\n' > "$tmp/linux/yarukoto"
+PATH="$tmp/linux:$PATH" MUSE_TASK_YARUKOTO="$tmp/linux/yarukoto" "$script" inbox --wait > /dev/null
+[ "$("$script" inbox)" = hello ] || fail "a reader that was replaced during its patrol took the line"
+# The parent of a machine that only helps hears of its tasks from nowhere else.
+printf '#!/bin/sh\necho x >> "%s/failures"; exit 1\n' "$tmp" > "$tmp/linux/yarukoto"
+PATH="$tmp/linux:$PATH" MUSE_TASK_YARUKOTO="$tmp/linux/yarukoto" MUSE_TASK_PATROL_SECONDS=0 "$script" inbox --wait > "$tmp/patrol-failed"
+[ "$(wc -l < "$tmp/failures" | tr -d ' ')" = 3 ] || fail "the wait ended after $(wc -l < "$tmp/failures") failed patrols"
+grep -q "$MUSE_TASK_STATE/patrol.log" "$tmp/patrol-failed" || fail "nobody hears that the patrol fails"
+command rm "$tmp/state/inbox.reader"
+
 "$script" inbox --wait > "$tmp/old-reader" & old=$!
 until [ "$(cat "$tmp/state/inbox.reader" 2>/dev/null)" ]; do sleep 0.1; done
 first="$(cat "$tmp/state/inbox.reader")"

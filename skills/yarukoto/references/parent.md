@@ -18,7 +18,8 @@ asonas のやることは yarukoto の項目として集まり、親方はその
 
 親方の端末でこのスキルを呼ぶと、始めに下の「1 巡でやること」を行い、その後は受信箱で知らせを待つ。
 定期的な巡回は launchd の `as.asonas.oyakata-patrol` が起こす。毎時 0 分と 30 分に変化を調べ、新しく対応が要る時だけ `[yarukoto] patrol` を受信箱に入れる。
-未登録のマシンでは、代わりに `/loop 30m /asonas:<呼び出されたスキル>` で巡回できる。
+未登録の Mac では、代わりに `/loop 30m /asonas:<呼び出されたスキル>` で巡回できる。
+launchd の無いマシンでは、下の `muse-task inbox --wait` が、待っている間に 10 分ごとに変化を調べる。登録も `/loop` も要らない。
 
 知らせは受信箱に入る。`muse-task inbox --wait` を Bash ツールの背景実行（`run_in_background`）で常に 1 つ待たせておくと、届いた時に終わって行を出す。
 受け取った行を確保したら、長い作業に入る前にすぐ次の待ちを 1 つ起動する。Claude を起動し直した時も始めに待たせる。
@@ -53,7 +54,7 @@ asonas のやることは yarukoto の項目として集まり、親方はその
 `muse-task parent --claim` で、この端末を親方として登録する。登録済みの端末で実行しても変わらない。
 別の端末が親方だと言われたら、その端末を示し、こちらへ移してよいか asonas に聞く。承諾されたら `--force` を付けて実行する。
 
-次の 2 つが launchd に登録されているかを、それぞれ `launchctl print gui/$(id -u)/<ラベル>` をサンドボックスの外で実行して確かめる。
+launchd のあるマシンでは、次の 2 つが launchd に登録されているかを、それぞれ `launchctl print gui/$(id -u)/<ラベル>` をサンドボックスの外で実行して確かめる。
 
 - `as.asonas.yarukoto-watch`: 外の変化と新着の見回り。未登録なら、yarukoto の SKILL.md の「定期実行」の手順で登録してよいか asonas に聞く。
 - `as.asonas.oyakata-patrol`: 定期的な巡回。登録済みなら `/loop` を勧めず、受信待ちを 1 つ保つ。
