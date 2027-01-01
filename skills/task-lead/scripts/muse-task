@@ -11,6 +11,7 @@ STATE_DIR="${MUSE_TASK_STATE:-$HOME/.local/state/muse-task}"
 CODER_MODEL="${MUSE_TASK_CODER_MODEL:-gpt-6.1-sol}"
 CODER_EFFORT="${MUSE_TASK_CODER_EFFORT:-low}"
 CONFIG="${MUSE_TASK_CONFIG:-$HOME/.config/muse-task/config.json}"
+YARUKOTO="${MUSE_TASK_YARUKOTO:-$SKILL_DIR/../yarukoto/scripts/yarukoto}"
 LEAD_SESSION=leaders
 # How many messages the roles that work on one item may send in total.
 MESSAGE_LIMIT=6
@@ -476,10 +477,10 @@ cmd_report() {
 # the decision must not be lost, so the task folder takes it instead. A role
 # knows its item, which may name another role as the one in charge by now.
 record_talk() {
-    local yarukoto="${MUSE_TASK_YARUKOTO:-$SKILL_DIR/../yarukoto/scripts/yarukoto}" item
+    local item
     item="$(meta "$1" item)"
     if [ -n "$item" ]; then set -- "$@" "$item"; else set -- "$@" --lead "$1"; fi
-    if "$yarukoto" note "${@:4}" "asonas と直接の会話（$1）: $3"; then return; fi
+    if "$YARUKOTO" note "${@:4}" "asonas と直接の会話（$1）: $3"; then return; fi
     printf -- '- %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$3" >> "$2/talk.md"
     echo "recorded in $2/talk.md"
     cmd_tell "[muse-task] $1 talked with asonas: $2/talk.md"
