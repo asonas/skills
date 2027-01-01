@@ -110,7 +110,9 @@ module Yarukoto
   def muse_task(*args)
     script = ENV['YARUKOTO_MUSE_TASK'].to_s
     script = File.join(SKILL_DIR, '..', 'task-lead', 'scripts', 'muse-task') if script.empty?
-    out, err, status = Open3.capture3(script, *args)
+    # Windows starts no script by its first line.
+    command = Gem.win_platform? ? ['bash', script] : [script]
+    out, err, status = Open3.capture3(*command, *args)
     raise Error, err.strip unless status.success?
 
     out
@@ -274,7 +276,8 @@ module Yarukoto
     data.delete('wake') unless data['status'] == 'snoozed'
     path = path_for(id)
     tmp = File.join(File.dirname(path), ".#{id}.md.#{Process.pid}.tmp")
-    File.write(tmp, render(data, body))
+    # Other machines read the same file, so Windows must not write CRLF.
+    File.binwrite(tmp, render(data, body))
     File.rename(tmp, path)
   end
 
@@ -629,7 +632,7 @@ module Yarukoto
       dir = store_dir
       FileUtils.mkdir_p(dir)
       tmp = File.join(dir, ".#{CONFIG_FILE}.#{Process.pid}.tmp")
-      File.write(tmp, "#{YAML.dump(cfg)}---\n#{CONFIG_NOTE}")
+      File.binwrite(tmp, "#{YAML.dump(cfg)}---\n#{CONFIG_NOTE}")
       File.rename(tmp, File.join(dir, CONFIG_FILE))
     end
   end
@@ -1132,7 +1135,7 @@ module Yarukoto
   def write_subscriptions(data, body)
     FileUtils.mkdir_p(store_dir)
     tmp = "#{subscriptions_path}.#{Process.pid}.tmp"
-    File.write(tmp, "#{YAML.dump(data)}---\n#{body}")
+    File.binwrite(tmp, "#{YAML.dump(data)}---\n#{body}")
     File.rename(tmp, subscriptions_path)
   end
 

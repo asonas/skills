@@ -6,11 +6,26 @@ set -euo pipefail
 
 export PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
 
-SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STATE_DIR="${MUSE_TASK_STATE:-$HOME/.local/state/muse-task}"
+# Git Bash on Windows rewrites arguments that look like paths, even those that
+# are messages, and jq ends its lines with CRLF there. Paths are written as
+# C:/..., which Git Bash and the programs outside it both read.
+SYSTEM="$(uname -s)"
+case "$SYSTEM" in
+    MINGW*|MSYS*)
+        WINDOWS=1
+        export MSYS_NO_PATHCONV=1
+        jq() { command jq --binary "$@"; }
+        native_path() { cygpath -m "$1"; } ;;
+    *)
+        WINDOWS=""
+        native_path() { printf '%s\n' "$1"; } ;;
+esac
+
+SKILL_DIR="$(native_path "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")"
+STATE_DIR="$(native_path "${MUSE_TASK_STATE:-$HOME/.local/state/muse-task}")"
 CODER_MODEL="${MUSE_TASK_CODER_MODEL:-gpt-6.1-sol}"
 CODER_EFFORT="${MUSE_TASK_CODER_EFFORT:-low}"
-CONFIG="${MUSE_TASK_CONFIG:-$HOME/.config/muse-task/config.json}"
+CONFIG="$(native_path "${MUSE_TASK_CONFIG:-$HOME/.config/muse-task/config.json}")"
 YARUKOTO="${MUSE_TASK_YARUKOTO:-$SKILL_DIR/../yarukoto/scripts/yarukoto}"
 LEAD_SESSION=leaders
 # How many messages the roles that work on one item may send in total.
@@ -78,21 +93,32 @@ USAGE
 
 die() { echo "muse-task: $*" >&2; exit 1; }
 
+# Locks the open descriptor $1, waiting up to $2 seconds. The lock lasts until
+# every copy of the descriptor is closed. Only macOS and the BSDs have lockf.
+hold_lock() {
+    if command -v lockf > /dev/null; then lockf -s -t "$2" "$1"; return; fi
+    perl -MFcntl=:flock -e '
+        open(my $lock, ">>&=", $ARGV[0]) or exit 1;
+        my $end = time + $ARGV[1];
+        until (flock($lock, LOCK_EX | LOCK_NB)) { exit 1 if time >= $end; select(undef, undef, undef, 0.1) }
+    ' "$1" "$2"
+}
+
 resolve_repo() {
     local arg="$1" matches
-    if [ -d "$arg" ]; then (cd "$arg" && pwd); return; fi
+    if [ -d "$arg" ]; then native_path "$(cd "$arg" && pwd)"; return; fi
     matches="$(ghq list --full-path --exact "$arg" 2>/dev/null || true)"
     [ -n "$matches" ] || die "repository not found: $arg"
     [ "$(printf '%s\n' "$matches" | wc -l | tr -d ' ')" = 1 ] \
         || die "ambiguous repository $arg; use owner/name:
 $matches"
-    printf '%s\n' "$matches"
+    native_path "$matches"
 }
 
 # Roles find each other by this path, so a link, a subfolder or a worktree must
 # not stand for the same repository under another name.
 main_checkout() {
-    local top; top="$(cd "$1" && pwd -P)"
+    local top; top="$(native_path "$(cd "$1" && pwd -P)")"
     [ "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$top/.git" ] \
         || die "a role starts in the main checkout of a repository, not in $1"
     printf '%s\n' "$top"
@@ -243,25 +269,34 @@ die_asked() { echo "muse-task: $*" >&2; exit 4; }
 # Prints the window record of the new tab. Call it in a subshell: that ends
 # the lock on every way out. Rex must not inherit the lock, because a server
 # that it starts would hold it for good.
+# After the repository come NAME=VALUE pairs, --, and the command of the tab.
 open_lead_tab() {
-    local rex_session="$1" label="$2" repo="$3" sessions ids out
+    local rex_session="$1" label="$2" repo="$3" sessions ids out options=() program=(/usr/bin/env)
     shift 3
+    # On Windows, Rex starts the command itself, and there is no env outside Git Bash.
+    [ -z "$WINDOWS" ] || { options=(--shell=none); program=(); }
+    while [ "$1" != -- ]; do
+        if [ -n "$WINDOWS" ]; then options+=(--env "$1"); else program+=("$1"); fi
+        shift
+    done
+    shift
+    program+=("$@")
     exec 9> "$STATE_DIR/.leaders.lock" || die "cannot open the lock for session $rex_session"
-    lockf -s -t 30 9 || die "another start is holding the lock for session $rex_session"
+    hold_lock 9 30 || die "another start is holding the lock for session $rex_session"
     sessions="$(rex session ls --json 9>&-)" || die "cannot list Rex sessions"
     ids="$(printf '%s' "$sessions" | jq -er --arg label "$rex_session" '
         if (.sessions | type) == "array" then [.sessions[] | select(.label == $label) | .session_id] | join(" ")
         else error("no session list") end' 2>/dev/null)" || die "unusable Rex session list"
     case "$ids" in
         "")
-            out="$(rex new "$rex_session" --window "$label" -c "$repo" --json -- "$@" 9>&-)" || die_asked "rex new failed: $out"
+            out="$(rex new "$rex_session" --window "$label" -c "$repo" ${options[@]+"${options[@]}"} --json -- "${program[@]}" 9>&-)" || die_asked "rex new failed: $out"
             # close ends a session that its record names, as leads once had their
             # own. This one is shared, so only the tab is recorded.
             printf '%s' "$out" | jq -e '.initial_windows[0]' || die_asked "unusable answer from rex new: $out" ;;
         *" "*)
             die "several Rex sessions are named $rex_session, so no lead was started; rename or merge them: $ids" ;;
         *)
-            out="$(rex window new -s "$ids" "$label" -c "$repo" --focus=false --json -- "$@" 9>&-)" || die_asked "rex window new failed: $out"
+            out="$(rex window new -s "$ids" "$label" -c "$repo" --focus=false ${options[@]+"${options[@]}"} --json -- "${program[@]}" 9>&-)" || die_asked "rex window new failed: $out"
             printf '%s\n' "$out" ;;
     esac
 }
@@ -271,7 +306,8 @@ cmd_start() {
     set -- ${ARGS[@]+"${ARGS[@]}"}
     [ $# -eq 2 ] || { usage >&2; exit 2; }
     local repo base name dir result prompt out stamp suffix attempt base_limit label coder coder_line settings
-    local session rex_session code=0 environment=(/usr/bin/env "PATH=$PATH")
+    local session rex_session code=0 environment=("PATH=$PATH")
+    [ -z "$WINDOWS" ] || environment=("PATH=$(cygpath -wp "$PATH")")
     repo="$(resolve_repo "$1")"
     coder="$(coder)" || exit $?
     coder_line="Coder model: ${CODER_MODEL}, effort ${CODER_EFFORT}"
@@ -284,7 +320,7 @@ cmd_start() {
         repo="$(main_checkout "$repo")" || exit $?
         # The folder made below takes the place, so the lock ends there.
         exec 8> "$STATE_DIR/.roles.lock" || die "cannot open the lock for roles"
-        lockf -s -t 30 8 || die "another start is holding the lock for roles"
+        hold_lock 8 30 || die "another start is holding the lock for roles"
         (refuse_second "$repo") 8>&- || exit $?
     fi
     stamp="$(date +%m%d%H%M%S)"
@@ -333,7 +369,7 @@ $2"
     settings="$(hook_settings "$dir")"
 
     rex_session="$(rex_session_of "$name")"
-    out="$(open_lead_tab "$rex_session" "$label" "$repo" "${environment[@]}" \
+    out="$(open_lead_tab "$rex_session" "$label" "$repo" "${environment[@]}" -- \
         claude --permission-mode auto -n "$session" --settings "$settings" "$prompt")" || code=$?
     if [ "$code" != 0 ]; then
         [ -z "$ROLE" ] || [ "$code" != 4 ] || die "$name may be running, so its record stays; see muse-task ls"
@@ -564,7 +600,7 @@ cmd_guard() {
     log="$(messages_of "$self" "$to")"
     mkdir -p "${log%/*}"
     exec 8>> "$log"
-    lockf -s -t 5 8 || die "another message is being recorded"
+    hold_lock 8 5 || die "another message is being recorded"
     if [ "$(grep -c . "$log" || true)" -ge "$MESSAGE_LIMIT" ]; then
         deny "この項目で送れる $MESSAGE_LIMIT 通を使い切りました。残った問題を結果ファイルに書き、needs-decision で番頭に戻してください。"
         return

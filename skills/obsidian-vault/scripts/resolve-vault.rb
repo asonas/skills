@@ -7,7 +7,8 @@ module ObsidianVault
 
   def resolve(name = 'asonas', path: ENV['OBSIDIAN_VAULT'])
     config = ENV.fetch('OBSIDIAN_CONFIG') {
-      File.expand_path('~/Library/Application Support/obsidian/obsidian.json')
+      dir = Gem.win_platform? ? ENV.fetch('APPDATA') : File.expand_path('~/Library/Application Support')
+      File.join(dir, 'obsidian/obsidian.json')
     }
     begin
       data = JSON.parse(File.read(config))
@@ -22,7 +23,7 @@ module ObsidianVault
     abort "Expected one registered vault named #{name}; found #{matches.size}" unless matches.size == 1
 
     registered = matches.first.fetch('path')
-    unless registered.start_with?('/') && File.directory?(File.join(registered, '.obsidian'))
+    unless File.absolute_path?(registered) && File.directory?(File.join(registered, '.obsidian'))
       abort "Registered vault is missing or invalid: #{registered}"
     end
     resolved = File.realpath(registered)

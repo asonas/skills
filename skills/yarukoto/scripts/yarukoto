@@ -5,5 +5,7 @@ set -euo pipefail
 # mise's Ruby first: the system Ruby is too old for the script.
 export PATH="$HOME/.local/share/mise/shims:$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH="$PATH:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
-self="$(realpath "${BASH_SOURCE[0]}")"
-exec ruby "$(dirname "$self")/yarukoto.rb" "$@"
+script="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/yarukoto.rb"
+# Git Bash on Windows would rewrite a title or note that starts with a slash.
+case "$(uname -s)" in MINGW*|MSYS*) export MSYS_NO_PATHCONV=1; script="$(cygpath -m "$script")" ;; esac
+exec ruby "$script" "$@"
