@@ -184,8 +184,11 @@ mv "$tmp/pane" "$(pane_of "$executor")"
 "$script" take "$executor" > /dev/null
 denied "$lander" "$executor" || fail "interrupted asonas's talk with the executor"
 "$script" release "$executor" > /dev/null
+"$script" take "$lander" > /dev/null
+if denied "$executor" "$lander"; then fail "a fix did not reach the lander while asonas talked with it"; fi
+"$script" release "$lander" > /dev/null
 if denied "$lander" a75e445f85e2e0253 hello agent; then fail "its own subagent was refused"; fi
-for _ in 4 5 6; do if denied "$lander" "$executor"; then fail "refused before the limit"; fi; done
+for _ in 5 6; do if denied "$lander" "$executor"; then fail "refused before the limit"; fi; done
 denied "$executor" "$researcher" || fail "the limit of an item does not hold for the researcher"
 if denied "$researcher" "$other"; then fail "one item used up the messages of another"; fi
 MUSE_TASK_SELF="$executor" "$script" peers | grep -q "^$lander	working	-	6 of 6 messages sent	yk-1	Lander: T$" || fail "peers: $("$script" peers "$executor")"

@@ -66,7 +66,8 @@ nothing needs recording. start gives each lead hooks that notice text sent by
 neither start nor say, and ask for --talk once if the lead stops without it.
 Another hook tells the parent when a confirmation in its tab stops the lead.
 While a lead is taken, say and trust fail, close fails until its terminal has
-ended, and notify sends nothing.
+ended, and notify sends nothing. Another role's message still reaches a taken
+lander, and no other taken role.
 The parent reads an inbox because text sent to its pane would be joined to,
 and submitted with, whatever asonas is typing there.
 Callers that open a new terminal per call (like Muse) should use run instead of separate start and wait.
@@ -543,8 +544,11 @@ cmd_guard() {
         deny "$to のセッションは終わっていて、届きません。残った問題を結果ファイルに書き、needs-decision で番頭に戻してください。"
         return ;;
     esac
-    if [ -e "$STATE_DIR/$to/taken" ]; then
-        deny "$to は asonas と直接話している途中です。返事が無いと進めないなら、muse-task report に --waiting role を付けてターンを終えてください。"
+    # The mark stays on until asonas ends the talk, often long after the last
+    # word. A fix, or a problem found late, must not wait for that: the lander
+    # may be about to land. Claude Code queues it apart from what asonas types.
+    if [ -e "$STATE_DIR/$to/taken" ] && [ "$(meta "$to" role)" != lander ]; then
+        deny "$to は asonas と直接話している途中で、届いていません。残った問題を結果ファイルに書き、needs-decision で番頭に戻してください。"
         return
     fi
     text="$(printf '%s' "$input" | jq -r '.tool_input.message // empty')"
