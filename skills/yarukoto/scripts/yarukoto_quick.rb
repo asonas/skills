@@ -12,7 +12,7 @@ module Yarukoto
       raise Error, 'unexpected arguments' unless argv.empty?
       raise Error, '端末から本人が起動してください。' if ENV['YARUKOTO_TALK'] || Yarukoto.agent_env?
       raise Error, 'Rex の端末から開いてください。' if ENV['REX_BLOCK'].to_s.empty? || !$stdin.tty? || !$stdout.tty?
-      raise Error, 'この Mac が担当する区分がありません。' if Yarukoto.my_areas.empty?
+      raise Error, 'この Mac が担当する区分がありません。' if Yarukoto.served_areas.empty?
 
       QuickPicker.new.run(on_select: method(:focus_parent)) { Yarukoto.pending_asks }
     rescue Interrupt

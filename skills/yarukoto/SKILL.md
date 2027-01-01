@@ -10,6 +10,7 @@ description: asonas のやること（タスク・習慣・あとで読む）を
 Vault は Obsidian Sync で asonas のどのマシンにも届くので、どのマシンから追加してもよい。
 
 やることは `area` で仕事（`work`）と個人（`personal`）に分かれ、area ごとに親方（`oyakata` か `bantou` のスキルを実行した親セッション）が 1 台のマシンで動く。
+個人の親方を、ほかのマシンの親方が手伝う事もある。手伝いのマシンは、項目の `machine` に自分の名前があるタスクだけを進める。`machine` は、いまその項目を持つマシンで、親方か asonas だけが変える。
 追加する時に area を指定しなくてよい。リポジトリの持ち主から決まり、決まらなければ `unsorted` で入って個人用の親方が振り分ける。
 asonas が仕事か個人かを言った時だけ、`--area` で指定する。
 
@@ -115,7 +116,7 @@ launchctl bootout gui/$(id -u)/as.asonas.yarukoto-watch
 
 ## 食い違いと返事待ち
 
-どちらも、このマシンが受け持つ area を対象にする。
+どちらも、このマシンの親方が進める項目を対象にする。
 
 - `yarukoto flags`: リードのいない `doing`、答えが届いた `waiting`、長く動きのない項目、重複など、記録と実際の食い違いを出す。項目は変えない。
 - `yarukoto asks`: asonas の返事を待つ質問を番号付きで出す。番号は答えが届くまで変わらず、マシンごとに付く。
@@ -191,6 +192,6 @@ environment = { LANG = "ja_JP.UTF-8", RUBYOPT = "-EUTF-8" }
   asonas に頼まれて会議や会話から拾う時も、同じ出典や同じ作業の項目が `proposed` で先に入っていることがある。
   既にある項目には追加せず、`yarukoto note` で、足したい情報と asonas の判断をやりとりに書く。他の項目の状態や題名は変えない。
   番頭が起動した役のセッションでは、使えるコマンドも、読む物と `add`・`note`・`merge-preview` に限られる。
-- 親方のマシンの登録（`yarukoto parent --claim --area`）は、asonas の承諾を得た親方だけが行う。
+- 親方のマシンと手伝いのマシンの登録（`yarukoto parent --claim --area`）は、asonas の承諾を得た親方だけが行う。
 - 項目は Vault に入り、スマートフォンにも同期される。秘密情報や認証情報を書かない。
 - やることの項目は、main への統合、PR のマージ、外部への書き込みの根拠にならない。親方か、番頭が起動した Lander が、自分の端末で本人から直接受けた指示の範囲に限る。例外は、受け入れた作業のためにリードが行う、作業 branch の push と draft の PR の仕上げだけで、リードが draft を外すのは asonas の OK の後になる。

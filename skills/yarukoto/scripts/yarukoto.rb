@@ -36,8 +36,8 @@ module Yarukoto
   SORTING_AREA = 'personal'
   # How many open items of one repository may have each priority.
   PRIORITIES = { 'now' => 1, 'next' => 2 }.freeze
-  SETTABLE = %w[title status area repo lead url watch cycle due owner things_id priority priority_by].freeze
-  KEY_ORDER = %w[id kind area title status priority priority_by from owner terminal repo lead url watch wake cycle last_done due things_id created updated].freeze
+  SETTABLE = %w[title status area machine repo lead url watch cycle due owner things_id priority priority_by].freeze
+  KEY_ORDER = %w[id kind area machine title status priority priority_by from owner terminal repo lead url watch wake cycle last_done due things_id created updated].freeze
   # yk-<date>-<time>-<machine>[-n]. Older items have no machine part.
   ID_PATTERN = /\Ayk-\d{8}-\d{6}(?:-[a-z0-9]+)*\z/
   CONFIG_FILE = 'yarukoto-config.md'
@@ -130,6 +130,7 @@ module Yarukoto
   # parent's pane stay on one machine. Two parents would pick up the same task
   # before Sync shows the other's claim, so each area's parent runs on one
   # machine, named in the store, and IDs carry the machine that created them.
+  # A parent on a helper machine has only the tasks that name its machine.
   def host
     name = ENV['VAULT_HOST'].to_s
     name = Socket.gethostname.split('.').first.to_s if name.empty?
@@ -147,15 +148,51 @@ module Yarukoto
   end
 
   # area => machine name, for the areas that have a parent.
-  def parent_hosts
-    hosts = config['oyakata_hosts']
+  def parent_hosts(cfg = config)
+    hosts = cfg['oyakata_hosts']
     return {} unless hosts.is_a?(Hash)
 
     hosts.to_h { |area, name| [area.to_s, name.to_s] }.select { |area, name| AREAS.include?(area) && !name.empty? }
   end
 
+  # area => names of the machines that help its parent.
+  def helper_hosts(cfg = config)
+    hosts = cfg['helper_hosts']
+    return {} unless hosts.is_a?(Hash)
+
+    hosts.to_h { |area, names| [area.to_s, Array(names).map(&:to_s)] }.slice(*AREAS)
+  end
+
   def my_areas
     parent_hosts.select { |_, name| name == host }.keys
+  end
+
+  # The areas that this machine runs, and those that it helps with.
+  def served_areas
+    cfg = config
+    my_areas | helper_hosts(cfg).select { |_, names| names.include?(host) }.keys
+  end
+
+  # What asonas does in person belongs to the area's parent.
+  def handling_host(data, cfg = config)
+    helped?(data, cfg) ? data['machine'] : parent_hosts(cfg)[handling_area(data)]
+  end
+
+  def helped?(data, cfg)
+    data['owner'] != 'asonas' && helper_hosts(cfg).fetch(area_of(data), []).include?(data['machine'])
+  end
+
+  # A task can name a machine that is not registered: Sync brought the task
+  # before the settings, or the machine was removed from them. Work may be going
+  # on there, so the area's parent does nothing but take such a task back.
+  def stray?(data, cfg)
+    !data['machine'].to_s.empty? && data['owner'] != 'asonas' && !helped?(data, cfg)
+  end
+
+  # Tells whether this machine handles an item, from one reading of the settings.
+  def handled_here(cfg = config)
+    name = host
+    ->(data) { handling_host(data, cfg) == name }
   end
 
   # --area only ever narrows what this machine runs.
@@ -188,14 +225,33 @@ module Yarukoto
 
   def in_parent_terminal?
     terminal = ENV['REX_BLOCK'].to_s
-    !terminal.empty? && !my_areas.empty? && parent_terminal == terminal
+    !terminal.empty? && !served_areas.empty? && parent_terminal == terminal
   end
 
-  # A parent touches only the items of its own areas.
-  def check_parent_handles(id, data)
-    return if my_areas.include?(handling_area(data))
+  # A parent touches only the items that its machine handles.
+  def check_parent_handles(id, data, cfg = config)
+    handler = handling_host(data, cfg)
+    return if handler == host
 
-    raise Error, "#{id} is a #{area_of(data)} item; its parent runs on #{parent_hosts[handling_area(data)] || 'no machine yet'}"
+    raise Error, "#{id} is a #{area_of(data)} item; its parent runs on #{handler || 'no machine yet'}"
+  end
+
+  def check_not_stray(id, data, cfg)
+    raise Error, "#{id} may be in progress on #{data['machine']}, which is not registered; see the flag machine-gone" if stray?(data, cfg)
+  end
+
+  # muse-task start asks this before a role starts on an item. The parent on
+  # another machine would not see the role, and could be given the item until it
+  # is doing.
+  def startable(argv)
+    raise Error, 'startable needs one id' unless argv.size == 1
+
+    id = argv.first
+    data, = load(id)
+    cfg = config
+    check_parent_handles(id, data, cfg)
+    check_not_stray(id, data, cfg)
+    raise Error, "#{id} is #{data['status']}; set status=doing before a role starts on it" unless %w[doing waiting].include?(data['status'])
   end
 
   def acting_as_parent?
@@ -311,7 +367,7 @@ module Yarukoto
   def nudge(event, id, data, raise_errors: false)
     return if data['from'] == 'oyakata'
 
-    elsewhere = parent_hosts[handling_area(data)]
+    elsewhere = handling_host(data)
     if elsewhere && elsewhere != host
       return warn("yarukoto: the #{handling_area(data)} parent runs on #{elsewhere}; it picks this up on its next round")
     end
@@ -360,8 +416,11 @@ module Yarukoto
     from ||= source(opts[:from])
     body ||= opts[:body] == '-' ? $stdin.read : opts[:body].to_s
     terminal = ENV['REX_BLOCK'].to_s
+    area = opts[:area] || classify(opts[:repo])
+    # What asonas asks of the parent on a helper machine is done there.
+    machine = host if from == 'oyakata' && opts[:kind] == 'task' && !opts[:owner] && helper_hosts.fetch(area, []).include?(host)
     data = {
-      'kind' => opts[:kind], 'area' => opts[:area] || classify(opts[:repo]), 'title' => rest.first.strip,
+      'kind' => opts[:kind], 'area' => area, 'machine' => machine, 'title' => rest.first.strip,
       'status' => %w[agent watch].include?(from) ? 'proposed' : 'todo', 'from' => from,
       'owner' => opts[:owner],
       'terminal' => terminal.empty? ? nil : terminal,
@@ -377,7 +436,7 @@ module Yarukoto
       FileUtils.rm_f(path_for(id)) if id
       raise
     end
-    out&.puts "id: #{id}", "area: #{data['area']}", "status: #{data['status']}", "path: #{path_for(id)}"
+    out&.puts "id: #{id}", "area: #{data['area']}", *("machine: #{machine}" if machine), "status: #{data['status']}", "path: #{path_for(id)}"
     nudge('new', id, data)
     id
   rescue Date::Error
@@ -390,12 +449,18 @@ module Yarukoto
       o.on('--status LIST') { |v| opts[:status] = v.split(',') }
       o.on('--kind KIND') { |v| opts[:kind] = v }
       o.on('--area LIST', 'work, personal, unsorted') { |v| opts[:area] = v.split(',') }
+      o.on('--mine', 'Only the items that this machine may work on') { opts[:mine] = true }
       o.on('--all', 'Include finished items') { opts[:all] = true }
       o.on('--json') { opts[:json] = true }
     end.parse!(argv)
     items = read_items.map { |_, data, _| data.merge('state' => effective_status(data), 'area' => area_of(data)) }
     items.select! { |d| d['kind'] == opts[:kind] } if opts[:kind]
     items.select! { |d| opts[:area].include?(d['area']) } if opts[:area]
+    if opts[:mine]
+      cfg = config
+      here = handled_here(cfg)
+      items.select! { |d| here.(d) && !stray?(d, cfg) }
+    end
     if opts[:status]
       items.select! { |d| opts[:status].include?(d['state']) }
     elsif !opts[:all]
@@ -408,7 +473,7 @@ module Yarukoto
     else
       items.each do |d|
         puts [d['id'], d['kind'], d['state'], d['area'], d['title'], d['repo'] || d['url'] || d['cycle'],
-              d['priority'] && "priority=#{d['priority']}"].compact.join("\t")
+              d['machine'] && "machine=#{d['machine']}", d['priority'] && "priority=#{d['priority']}"].compact.join("\t")
       end
     end
   end
@@ -439,11 +504,15 @@ module Yarukoto
     end
     locked do
       data, body = load(id)
-      check_parent_handles(id, data) if acting_as_parent?
+      cfg = config
+      check_parent_handles(id, data, cfg) if acting_as_parent?
       if changes['status'] && changes['status'] != 'proposed' && data['status'] == 'proposed' && agent_env? && !in_parent_terminal?
         raise Error, 'agents cannot accept proposals; asonas or oyakata does'
       end
       check_priority(id, data, changes)
+      check_machine(id, data, changes, cfg)
+      check_handover(id, data, changes, cfg)
+      check_not_stray(id, data.merge(changes), cfg) if changes['status'] == 'doing'
       # Editors check the current revision and replace only the request under this same lock.
       body = yield(data, body) if block_given?
       data.merge!(changes)
@@ -484,6 +553,43 @@ module Yarukoto
     return if holders.size < limit
 
     raise Error, "#{after['repo']} already has #{limit} #{after['priority']}: #{holders.map { |other, d, _| "#{other} #{d['title']}" }.join(', ')}"
+  end
+
+  # Another machine may not have seen yet that work on the task has started.
+  def check_machine(id, data, changes, cfg)
+    return unless changes.key?('machine')
+    raise Error, 'only asonas or the parent chooses the machine' if agent_env? && !in_parent_terminal?
+
+    handler = handling_host(data, cfg)
+    raise Error, "#{id} is handled on #{handler || 'no machine yet'}; change its machine there" unless handler == host
+
+    after = data.merge(changes)
+    area = area_of(after)
+    parent = parent_hosts(cfg)[area]
+    helpers = helper_hosts(cfg).fetch(area, [])
+    changes['machine'] = '' if changes['machine'] == parent
+    return if changes['machine'].empty?
+    raise Error, 'only a task that is not for asonas goes to another machine' if after['kind'] != 'task' || after['owner'] == 'asonas'
+    return if helpers.include?(changes['machine'])
+
+    raise Error, "#{changes['machine']} does not help with #{area} (#{[parent, *helpers].compact.join(', ')})"
+  end
+
+  # No machine sees the sessions of another, so an item changes hands, also by
+  # its area or owner, only while none works on it. The parent that is given a
+  # task would not hear of one that waits for an answer.
+  def check_handover(id, data, changes, cfg)
+    after = data.merge(changes)
+    return if handling_host(data, cfg) == handling_host(after, cfg)
+
+    busy = [data, after].any? do |d|
+      next if d['kind'] != 'task' || d['owner'] == 'asonas' || %w[done dropped].include?(d['status'])
+
+      d['status'] == 'doing' || !d['lead'].to_s.empty?
+    end
+    return unless busy || (changes.key?('machine') && after['status'] != 'todo')
+
+    raise Error, "#{id} changes machines only as a todo that nothing works on; close its sessions, then set status=todo lead="
   end
 
   def wake_time(value)
@@ -592,21 +698,26 @@ module Yarukoto
   # given), so oyakata can check it before every round.
   def parent(argv)
     claim = false
+    helper = false
     area = nil
     rest = OptionParser.new do |o|
       o.on('--area AREA') { |v| area = v }
       o.on('--claim', 'Make this machine the parent of --area') { claim = true }
+      o.on('--helper', 'With --claim: help the parent of --area with the tasks that name this machine') { helper = true }
     end.parse(argv)
-    raise Error, 'parent takes only --area and --claim' unless rest.empty?
+    raise Error, 'parent takes only --area, --claim and --helper' unless rest.empty?
+    raise Error, '--helper goes with --claim' if helper && !claim
     raise Error, "unknown area: #{area} (#{AREAS.join(', ')})" if area && !AREAS.include?(area)
     raise Error, 'parent --claim needs --area' if claim && !area
 
-    claim_area(area) if claim
+    claim_area(area, helper: helper) if claim
     hosts = parent_hosts
     AREAS.each { |a| puts "#{a}: #{hosts[a] || '(not set)'}" }
-    mine = area ? [area] & my_areas : my_areas
+    helper_hosts.each { |a, names| puts "#{a} helpers: #{names.join(', ')}" unless names.empty? }
+    mine, helped = [my_areas, served_areas - my_areas].map { |areas| area ? [area] & areas : areas }
     puts "this machine: #{host}", "this machine runs: #{mine.empty? ? '(none)' : mine.join(', ')}"
-    return unless mine.empty?
+    puts "this machine helps with: #{helped.join(', ')}" unless helped.empty?
+    return unless mine.empty? && helped.empty?
 
     if area ? !hosts[area] : hosts.empty?
       raise Error, "no parent machine is set#{area && " for #{area}"}; run yarukoto parent --claim --area AREA on the machine that runs oyakata"
@@ -617,17 +728,25 @@ module Yarukoto
   CONFIG_NOTE = <<~TEXT
 
     oyakata_hosts: the machine that runs oyakata for each area. Set with yarukoto parent --claim --area AREA.
+    helper_hosts: area => machines that help its parent with the tasks that name them. Set with yarukoto parent --claim --helper --area AREA. To stop, close what works there and remove the name by hand; the flag machine-gone lists the tasks to take back.
     repo_owners: repository owners (GitHub user or organisation) whose items belong to each area. Edit by hand.
     intake: area => services to find new requests in. See yarukoto --help. Edit by hand.
     things_areas: area => Things area name; defaults are work: 仕事 and personal: 個人. Edit by hand.
     Items whose area cannot be told are added as unsorted, and the personal parent sorts them.
   TEXT
 
-  def claim_area(area)
+  def claim_area(area, helper: false)
     locked do
       cfg = config
       cfg.delete('oyakata_host')
-      cfg['oyakata_hosts'] = (cfg['oyakata_hosts'].is_a?(Hash) ? cfg['oyakata_hosts'] : {}).merge(area => host)
+      if helper
+        raise Error, "this machine already runs #{area}" if parent_hosts(cfg)[area] == host
+
+        helpers = helper_hosts(cfg)
+        cfg['helper_hosts'] = helpers.merge(area => helpers.fetch(area, []) | [host])
+      else
+        cfg['oyakata_hosts'] = (cfg['oyakata_hosts'].is_a?(Hash) ? cfg['oyakata_hosts'] : {}).merge(area => host)
+      end
       cfg['repo_owners'] = { 'work' => [], 'personal' => ['asonas'] } unless cfg['repo_owners'].is_a?(Hash)
       dir = store_dir
       FileUtils.mkdir_p(dir)
@@ -1350,13 +1469,20 @@ module Yarukoto
     end.parse(argv)
     raise Error, "#{command} takes only --area and --json" unless rest.empty?
 
-    areas = areas_for(area)
+    areas = area ? served_areas & [area] : served_areas
     warn "yarukoto #{command}: no areas on this machine" if areas.empty?
     [areas, json]
   end
 
-  def scoped_items(areas)
+  # All that is in the areas, also what another machine handles.
+  def area_items(areas)
     read_items.sort_by(&:first).select { |_, data, _| areas.include?(handling_area(data)) }
+  end
+
+  # What this machine handles.
+  def scoped_items(areas, among: area_items(areas))
+    here = handled_here
+    among.select { |_, data, _| here.(data) }
   end
 
   # muse-task rows by lead name. nil when the listing failed, so that callers
@@ -1478,20 +1604,25 @@ module Yarukoto
 
   def flags(argv)
     areas, json = report_options(argv, 'flags')
-    rows = areas.empty? ? [] : flag_rows(scoped_items(areas))
+    all = areas.empty? ? [] : area_items(areas)
+    rows = all.empty? ? [] : flag_rows(scoped_items(areas, among: all), among: all)
     return puts(JSON.pretty_generate(rows)) if json
 
     rows.each { |row| puts tsv(row.values) }
   end
 
-  def flag_rows(items, known: leads)
+  # among is what an item may repeat.
+  def flag_rows(items, among:, known: leads)
     require_relative 'yarukoto_talk'
     overview = Talk.overview
     time = current_time
-    repeated = duplicates(items)
+    repeated = duplicates(among)
+    cfg = config
     items.flat_map do |id, data, body|
       found = []
-      if data['kind'] == 'task' && data['owner'] != 'asonas' && (checks = FLAG_CHECKS[data['status']])
+      if stray?(data, cfg)
+        found << ['machine-gone', "#{data['machine']} is not registered for #{data['area']}"] unless %w[snoozed done dropped].include?(data['status'])
+      elsif data['kind'] == 'task' && data['owner'] != 'asonas' && (checks = FLAG_CHECKS[data['status']])
         name = data['lead'].to_s
         lead = known && known[name]
         state = lead ? lead['state'] : ('unlisted' if known && !name.empty?)
@@ -1539,10 +1670,10 @@ module Yarukoto
       data['status'] == 'doing' && !data['lead'].to_s.empty?
   end
 
-  def open_question_unknown(data, known, areas)
+  def open_question_unknown(data, known, here)
     return unless lead_question_task?(data)
 
-    return 'elsewhere' unless areas.include?(handling_area(data))
+    return 'elsewhere' unless here
 
     'listing' if known.nil?
   end
@@ -1615,7 +1746,7 @@ module Yarukoto
     known = leads
     raise Error, 'リードの状態を確認できません。' if require_leads && !known
     locked do
-      items = scoped_items(my_areas)
+      items = scoped_items(served_areas)
       selected = items.select { |_, data, _| areas.include?(handling_area(data)) }
       ids = selected.map(&:first)
       numbered = ask_rows(items, known).select { |row| ids.include?(row['id']) }
@@ -1624,7 +1755,7 @@ module Yarukoto
   end
 
   def pending_asks
-    ask_report(my_areas, require_leads: true).first
+    ask_report(served_areas, require_leads: true).first
   end
 
   def asks(argv)
@@ -1647,7 +1778,7 @@ module Yarukoto
       yarukoto add [--kind task|habit|read-later] [--area work|personal] [--from SOURCE]
                    [--repo R] [--url U] [--watch URL ...] [--cycle daily|weekly] [--due YYYY-MM-DD]
                    [--owner asonas] [--body TEXT|-] <title>
-      yarukoto ls [--kind K] [--area a1,a2] [--status s1,s2] [--all] [--json]
+      yarukoto ls [--kind K] [--area a1,a2] [--mine] [--status s1,s2] [--all] [--json]
       yarukoto show <id>
       yarukoto talk quick                browse pending questions in Rex, answer in the parent
       yarukoto talk result <id>          read a historical reply (no permission)
@@ -1659,7 +1790,7 @@ module Yarukoto
       yarukoto snooze <id> [--at WHEN] [--mail QUERY] [--calendar QUERY] [--slack URL_OR_QUERY] [--note TEXT]
       yarukoto note [--from SOURCE] <id>|--lead NAME <text>
                                          --lead notes the open items that NAME works on
-      yarukoto parent [--area A] [--claim]  fails unless this machine runs oyakata
+      yarukoto parent [--area A] [--claim [--helper]]  fails unless this machine runs oyakata
       yarukoto things-sync [--dry-run] [--area A]  sync owned tasks in this machine's areas
       yarukoto watch [--dry-run] [--area A] [--anytime]  check external changes on weekdays 9:00–20:00
       yarukoto watch --add <id> <url>...  append unique http(s) URLs to the watch YAML list
@@ -1679,17 +1810,26 @@ module Yarukoto
     parent changes what asonas set only with priority_by=asonas, which records
     asonas's own answer.
 
+    machine=NAME gives a todo task to the parent on a helper machine, one that
+    ran parent --claim --helper; machine= gives it back. Only asonas and the
+    parent change it, on the machine that has the task, and only while no session
+    works on it. That parent alone notes, sets and finishes it. ls --mine, flags,
+    asks and patrol cover what this machine handles.
+
     intake also runs with watch, once an hour. It reads only the sources set in
     yarukoto-config.md under intake: AREA: (jira: true, slack: true,
     esa: {name: SCREEN_NAME, teams: [TEAM]}). An open item for the same ticket,
     thread or post gets a note; anything else becomes a proposal from watch, at
     most 5 per source and run. --dry-run prints them and changes nothing.
 
-    flags and asks cover the items of this machine's areas and are tab-separated.
+    flags and asks are tab-separated.
     flags: flag, id, title, detail. Flags are no-lead, lead-gone, lead-stopped,
-    lead-stale, answered, waiting-stale, concluded and duplicate.
+    lead-stale, answered, waiting-stale, machine-gone, concluded and duplicate.
     lead-stopped leaves out a lead that reported --waiting within the last hour.
     lead-gone also covers a waiting item whose lead has a role, such as a lander.
+    machine-gone means that the item names a machine which is not registered as a
+    helper, where work may still go on. It cannot be doing here before machine=,
+    and ls --mine leaves it out.
     concluded means an unreceived confirmed conclusion.
     asks: number, id, title, question, lead (only for a lead's question), then
     "proposals: K" for all proposed items. Only proposals with a question from
@@ -1748,6 +1888,7 @@ module Yarukoto
     when 'snooze' then snooze(rest)
     when 'note' then note(rest)
     when 'parent' then parent(rest)
+    when 'startable' then startable(rest)
     when 'things-sync' then things_sync(rest)
     when 'watch' then watch(rest)
     when 'patrol'

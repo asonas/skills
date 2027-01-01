@@ -223,6 +223,127 @@ class YarukotoTest < Minitest::Test
     refute_equal 0, run_yk('set', loose, 'area=hobby')[2]
   end
 
+  HELPER = { 'VAULT_HOST' => 'helper-pc' }.freeze
+
+  def with_helper
+    assert_equal 0, run_yk('parent', '--claim', '--area', 'personal')[2]
+    assert_equal 0, run_yk('parent', '--claim', '--helper', '--area', 'personal', env: HELPER)[2]
+    [AGENT.merge(LABELLED), AGENT.merge(LABELLED, HELPER)]
+  end
+
+  # Both machines have every file, so two parents that take the same task would
+  # both work on it.
+  def test_only_the_parent_that_has_a_task_touches_it
+    main, helper = with_helper
+    given, kept = %w[given kept].map { |title| add('--repo', 'asonas/widget', title) }
+    touch = lambda do |id, env|
+      [['set', id, 'title=x'], ['note', '--from', 'oyakata', id, 'x'], ['snooze', id, '--at', '2030-01-01'], ['set', id, 'status=todo'],
+       ['watch', '--add', id, 'https://github.com/asonas/widget/pull/1'], ['done', id], ['set', id, 'status=todo']].map { |args| run_yk(*args, env: env)[2] == 0 }
+    end
+    mine = ->(env) { run_yk('ls', '--mine', env: env).first.lines.map { |line| line.split("\t").first } }
+    assert_equal [[true], [false]], [main, helper].map { |env| touch.(given, env).uniq }
+    assert_equal 0, run_yk('set', given, 'machine=helper-pc', env: main)[2]
+    assert_equal [[false], [true]], [main, helper].map { |env| touch.(given, env).uniq }
+    assert_equal [[true], [false]], [main, helper].map { |env| touch.(kept, env).uniq }
+    assert_equal [[kept], [given]], [main, helper].map(&mine)
+    assert_includes run_yk('ls').first, "\tmachine=helper-pc\n"
+  end
+
+  # The settings and the items reach a machine one by one, and a helper can be
+  # removed while it works.
+  def test_the_parent_does_not_start_on_the_task_of_an_unknown_machine
+    main, helper = with_helper
+    started, given, kept = ids = %w[started given kept].map { |title| add('--repo', 'asonas/widget', title) }
+    [started, given].each { |id| assert_equal 0, run_yk('set', id, 'machine=helper-pc', env: main)[2] }
+    assert_equal 0, run_yk('set', started, 'status=doing', 'lead=exec-a', env: helper)[2]
+    flagged = -> { run_yk('flags', env: main).first.lines.map { |line| line.split("\t").first(2) }.sort }
+    assert_empty flagged.()
+
+    File.write(File.join(@store, 'yarukoto-config.md'), YAML.dump(config.merge('helper_hosts' => { 'personal' => [] })) + "---\n")
+    assert_equal [['machine-gone', started], ['machine-gone', given]].sort, flagged.()
+    assert_equal [[kept], []], [main, helper].map { |env| run_yk('ls', '--mine', env: env).first.lines.map { |line| line.split("\t").first } }
+    start = ->(id) { [run_yk('set', id, 'status=doing', env: main), run_yk('startable', id, env: main)].map { |_, _, code| code == 0 } }
+    assert_equal [[false, false], [false, false], [true, true]], ids.map(&start)
+    ids.first(2).each { |id| assert_equal 0, run_yk('set', id, 'status=todo', 'lead=', 'machine=', env: main)[2] }
+    assert_equal [[true, true]] * 3, ids.map(&start)
+  end
+
+  # Another parent takes a todo as soon as it is given to its machine.
+  def test_a_role_starts_only_on_an_item_that_is_held_here
+    main, helper = with_helper
+    id = add('--repo', 'asonas/widget', 'x')
+    startable = -> { [main, helper].map { |env| run_yk('startable', id, env: env)[2] == 0 } }
+    assert_equal [false, false], startable.()
+    run_yk('set', id, 'status=doing', env: main)
+    assert_equal [true, false], startable.()
+    run_yk('done', id, env: main)
+    assert_equal [false, false], startable.()
+  end
+
+  def test_a_task_that_another_machine_has_already_is_a_duplicate
+    main, = with_helper
+    first, second = Array.new(2) { add('--repo', 'asonas/widget', 'Tidy README') }
+    assert_equal 0, run_yk('set', first, 'machine=helper-pc', env: main)[2]
+    assert_equal [['duplicate', second]], run_yk('flags', env: main).first.lines.map { |line| line.split("\t").first(2) }
+  end
+
+  def test_a_helper_has_neither_the_rest_of_the_area_nor_its_settings
+    main, helper = with_helper
+    assert_equal({ 'personal' => 'test-mac' }, config['oyakata_hosts'])
+    out, _, code = run_yk('parent', env: helper)
+    assert_equal 0, code
+    assert_includes out, "this machine runs: (none)\nthis machine helps with: personal\n"
+    refute_includes run_yk('parent', env: main).first, 'helps with'
+    refute_equal 0, run_yk('parent', '--area', 'work', env: helper)[2]
+    refute_equal 0, run_yk('things-sync', env: helper)[2]
+    refute_equal 0, run_yk('parent', '--claim', '--helper', '--area', 'personal', env: main)[2], 'a parent became its own helper'
+
+    loose = add('Think about the talk')
+    refute_equal 0, run_yk('set', loose, 'machine=helper-pc', env: main)[2], 'a helper got an item that nobody sorted'
+    refute_equal 0, run_yk('set', loose, 'area=personal', env: helper)[2]
+    asked = add('--from', 'oyakata', '--repo', 'asonas/widget', 'asked there', env: helper)
+    proposed = add('--repo', 'asonas/widget', 'proposed there', env: HELPER.merge(AGENT))
+    assert_equal ['helper-pc', nil], [asked, proposed].map { |id| item(id).first['machine'] }
+  end
+
+  def test_a_task_changes_machines_only_while_nothing_works_on_it
+    main, helper = with_helper
+    id = add('--repo', 'asonas/widget', 'x')
+    set = ->(env, *pairs) { run_yk('set', id, *pairs, env: env)[2] == 0 }
+    refute set.(AGENT, 'machine=helper-pc'), 'an agent that is not the parent chose the machine'
+    refute set.(main, 'machine=elsewhere')
+    assert set.(main, 'status=doing', 'lead=exec-a')
+    refute set.(main, 'machine=helper-pc')
+    refute set.(main, 'status=todo', 'lead=', 'machine=helper-pc')
+    assert set.(main, 'status=todo')
+    refute set.(main, 'machine=helper-pc'), 'a session of this machine was still on the task'
+    assert set.(main, 'lead=')
+    assert set.(main, 'machine=helper-pc')
+    refute set.(main, 'machine='), 'the task was taken from the machine that may have started it'
+    assert set.(helper, 'status=doing', 'lead=exec-b')
+    refute set.(helper, 'owner=asonas'), 'the owner moved a task that a session works on'
+    refute set.(AGENT, 'area=work'), 'the area moved a task that a session works on'
+    assert set.(helper, 'status=waiting', 'lead=')
+    refute set.(helper, 'machine='), 'the parent that gets a waiting task would not hear of it'
+    assert set.(helper, 'status=todo')
+    refute set.({}, 'machine='), 'asonas took the task where a start on the other machine may not have arrived'
+    assert set.(helper, 'machine=test-mac')
+    assert_nil item(id).first['machine']
+    refute set.(main, 'machine=helper-pc', 'status=doing', 'lead=exec-a'), 'the other machine got a session that it cannot see'
+
+    proposal = add('--repo', 'asonas/widget', 'proposal', env: AGENT)
+    refute_equal 0, run_yk('set', proposal, 'machine=helper-pc', env: main)[2], 'a helper got a proposal'
+    assert_equal 0, run_yk('set', proposal, 'status=todo', 'machine=helper-pc', env: main)[2]
+    assert_equal 0, run_yk('set', proposal, 'status=done', 'lead=exec-c', env: helper)[2]
+    assert_equal 0, run_yk('set', proposal, 'area=work')[2], 'a finished task could not be sorted again'
+
+    assert set.(main, 'owner=asonas')
+    refute set.(main, 'machine=helper-pc')
+    assert set.(main, 'status=doing', 'area=work'), 'asonas could not sort what no session works on'
+    habit = add('--kind', 'habit', '--area', 'personal', 'Habit')
+    refute_equal 0, run_yk('set', habit, 'machine=helper-pc', env: main)[2]
+  end
+
   def test_items_for_a_parent_on_another_machine_are_not_sent_to_this_one
     run_yk('parent', '--claim', '--area', 'personal', env: SERVER)
     _, err, code = run_yk('add', 'Think about the talk')

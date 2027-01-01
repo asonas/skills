@@ -133,7 +133,7 @@ class YarukotoQuickPickerTest < Minitest::Test
       module Yarukoto
         class Error < StandardError; end
         def self.agent_env? = false
-        def self.my_areas = ['work']
+        def self.served_areas = ['work']
         def self.pending_asks = [{ 'id' => 'i', 'number' => 3, 'title' => '選択', 'question' => '質問' }]
         def self.parent_terminal = ENV['TEST_PARENT']
       end

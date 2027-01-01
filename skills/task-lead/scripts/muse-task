@@ -318,6 +318,7 @@ cmd_start() {
     mkdir -p "$STATE_DIR"
     if [ -n "$ROLE" ]; then
         require_parent start
+        "$YARUKOTO" startable "$ITEM" || exit 1
         repo="$(main_checkout "$repo")" || exit $?
         # The folder made below takes the place, so the lock ends there.
         exec 8> "$STATE_DIR/.roles.lock" || die "cannot open the lock for roles"

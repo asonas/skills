@@ -8,13 +8,15 @@ module Yarukoto
   module Patrol
     NOTICE = '[yarukoto] patrol 親方の通常の巡回を1回行ってください。操作の承認ではありません。処理後は受信待ちに戻ってください。'
     ALERT = 'display notification "未処理の通知があります。親方の端末で、使っているスキル（/asonas:oyakata か /asonas:bantou）を呼び直してください。" with title "親方の受信待ちを確認してください"'
+    # What another machine writes into an item, in the words of its latest entry.
+    NEWS = /^- \d{4}-\d\d-\d\d \d\d:\d\d (?:asonas|muse|watch): .*$/
     module_function
 
     def run(argv)
       return puts(plist) if argv == ['--plist']
       raise Error, 'patrol takes --dry-run or --plist' unless [[], ['--dry-run']].include?(argv)
 
-      areas = Yarukoto.my_areas
+      areas = Yarukoto.served_areas
       return if areas.empty?
 
       dir = Yarukoto.state_dir
@@ -32,9 +34,10 @@ module Yarukoto
       previous = File.exist?(path) ? JSON.parse(File.read(path)) : {}
       old = previous.fetch('keys', [])
       time = Yarukoto.current_time
-      items = Yarukoto.scoped_items(areas)
+      all = Yarukoto.area_items(areas)
+      items = Yarukoto.scoped_items(areas, among: all)
       known = Yarukoto.leads
-      keys = signals(items, known, time)
+      keys = signals(items, all, known, time)
       # An unavailable Rex server is not evidence that a lead went away.
       keys.concat(old.grep(/\Alead:/)) unless known
       if items.any? { |_, d, _| d['kind'] == 'task' && d['owner'] == 'asonas' }
@@ -80,8 +83,8 @@ module Yarukoto
       "#{reason}:#{Digest::SHA256.hexdigest(JSON.generate(values))}"
     end
 
-    def signals(items, known, time)
-      flags = Yarukoto.flag_rows(items, known: known).group_by { |row| row['id'] }
+    def signals(items, all, known, time)
+      flags = Yarukoto.flag_rows(items, among: all, known: known).group_by { |row| row['id'] }
       keys = []
       items.each do |id, data, body|
         lead = known && known[data['lead']]
@@ -96,6 +99,10 @@ module Yarukoto
           next if flag == 'waiting-stale' || (flag == 'duplicate' && asked) || (taken && flag != 'role-stopped')
           reason = flag.start_with?('lead-', 'role-') ? 'lead' : flag
           keys << key(reason, id, flag, row['detail'], flag == 'answered' ? text : nil)
+        end
+        # A note made on another machine reaches a helper only in the file.
+        if data['machine'] && !%w[snoozed done dropped].include?(status) && (news = body.split(NOTES_LINE, 2)[1].to_s.scan(NEWS).last)
+          keys << key('note', id, news)
         end
         next if taken || asked || %w[snoozed done dropped].include?(status)
 

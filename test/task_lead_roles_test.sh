@@ -43,6 +43,7 @@ esac
 EOF
 cat > "$tmp/bin/yarukoto" <<'EOF'
 #!/bin/bash
+[ "$1" != startable ] || { [ "$2" != yk-elsewhere ]; exit; }
 printf '%s\n' "$@" > "$FAKE_NOTE"
 EOF
 chmod +x "$tmp/bin/rex" "$tmp/bin/yarukoto"
@@ -76,6 +77,7 @@ refused "an unknown role" "$script" start "$widget" x --role boss --item yk-1
 refused "a role without an item" "$script" start "$widget" x --role executor
 refused "an item without a role" "$script" start "$widget" x --item yk-1
 refused "a path as an item" "$script" start "$widget" x --role executor --item yk-1/../..
+refused "an item of another machine" "$script" start "$widget" x --role executor --item yk-elsewhere
 refused "run with a role" "$script" run "$widget" x --role executor --item yk-1
 [ "$(tasks)" = 0 ] || fail "a refused start left a task behind"
 

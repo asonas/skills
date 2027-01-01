@@ -48,12 +48,12 @@ module Yarukoto
         warn "yarukoto: warning: skipped unreadable item #{File.basename(path)}"
         nil
       end
-      local = begin
-        Yarukoto.my_areas
+      here = begin
+        Yarukoto.handled_here
       rescue Yarukoto::Error, Psych::Exception, SystemCallError
-        []
+        ->(_) { false }
       end
-      known = cached_leads if rows.any? { |data, _| local.include?(Yarukoto.handling_area(data)) &&
+      known = cached_leads if rows.any? { |data, _| here.(data) &&
         Yarukoto.lead_question_task?(data) }
       numbers = begin
         Yarukoto.read_ask_numbers.last
@@ -61,11 +61,11 @@ module Yarukoto
         {}
       end
       rows.map do |data, body|
-        here = local.include?(Yarukoto.handling_area(data))
-        question = Yarukoto.open_question(data, body, here ? known : nil)
+        local = here.(data)
+        question = Yarukoto.open_question(data, body, local ? known : nil)
         row = item(data, body).merge('ask' => question && {
           'question' => question[0], 'lead' => question[1],
-          'number' => here ? numbers[data['id']] : nil
+          'number' => local ? numbers[data['id']] : nil
         })
         row['ask_full'] = Yarukoto.open_question_full(data, body, question) if question
         unknown = Yarukoto.open_question_unknown(data, known, local)

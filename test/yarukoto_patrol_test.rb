@@ -104,6 +104,27 @@ class YarukotoPatrolTest < Minitest::Test
     refute_includes sent.first, 'Private title'
   end
 
+  def test_a_helper_hears_of_its_tasks_and_of_what_was_written_elsewhere
+    File.write(File.join(@store, 'yarukoto-config.md'),
+               YAML.dump('oyakata_hosts' => { 'personal' => 'main' }, 'helper_hosts' => { 'personal' => ['test'] }) + "---\n")
+    item(1, 'todo')
+    item(2, 'todo', owner: 'asonas', machine: 'test')
+    patrol
+    assert_empty sent, 'a helper heard of tasks that are not its own'
+    item(3, 'todo', machine: 'test')
+    2.times { patrol }
+    assert_equal 1, sent.size
+    leads({ name: 'exec-a', state: 'working', updated_at: RECENT })
+    written = [%w[oyakata 任せた], %w[agent 進めている]]
+    item(3, 'doing', machine: 'test', lead: 'exec-a', notes: written)
+    patrol
+    assert_equal 1, sent.size
+    item(3, 'doing', machine: 'test', lead: 'exec-a', notes: [%w[watch PRが承認された]] + written)
+    2.times { patrol }
+    assert_equal 2, sent.size, 'the note that another machine made was not heard'
+    refute File.exist?(File.join(@root, 'calls')), 'a helper read Things'
+  end
+
   def test_no_work_no_area_and_unsorted_scope
     patrol
     areas
