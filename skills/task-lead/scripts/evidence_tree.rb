@@ -22,6 +22,8 @@ module Evidence
 
   def commit(name) = git('rev-parse', '--verify', "#{name}^{commit}").chomp
 
+  def ancestor?(old, new) = Open3.capture2e('git', 'merge-base', '--is-ancestor', old, new).last.success?
+
   def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
   # The session that runs this, as muse-task calls it.
@@ -146,6 +148,11 @@ module Evidence
         store.forget_old
         yield
       end
+    end
+
+    # owner/name, as GitHub knows the repository.
+    def repository
+      @repository ||= git('remote', 'get-url', 'origin')[%r{github\.com[:/]([^/]+/.+?)(?:\.git)?\s*\z}, 1] or raise Error, 'origin is not on GitHub'
     end
 
     def changes = git('status', '--porcelain=v1', '-z', '--untracked-files=normal', dir: top).split("\0").reject(&:empty?)

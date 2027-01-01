@@ -118,6 +118,8 @@ module Evidence
 
     def blank?(key) = @said[key].to_s.match?(BLANK)
 
+    def given(key) = (@said[key] unless blank?(key) || @said[key].match?(NONE))
+
     def short = @tip[0, 7]
 
     def git(...) = Evidence.git(...)
@@ -137,10 +139,7 @@ module Evidence
       @faults << "画像 is not the absolute path of a file: #{@said['画像']}" unless seen
     end
 
-    # owner/name, as GitHub knows the repository.
-    def repository
-      @repository ||= git('remote', 'get-url', 'origin')[%r{github\.com[:/]([^/]+/.+?)(?:\.git)?\s*\z}, 1] or raise Error, 'origin is not on GitHub'
-    end
+    def repository = @tree.repository
 
     def name = repository.split('/').last
 
@@ -169,7 +168,7 @@ module Evidence
       found.dig('head', 'sha')
     end
 
-    def ancestor?(old, new) = Open3.capture2e('git', 'merge-base', '--is-ancestor', old, new).last.success?
+    def ancestor?(...) = Evidence.ancestor?(...)
 
     def changed = @changed ||= Evidence.changed_files(@main, @tip, dir: @tree.top)
 
@@ -243,7 +242,7 @@ module Evidence
       facts << "わざと #{settled} 通りに壊すと、#{missed.zero? ? 'どれもテストが落ちる' : "#{missed} 通りはテストが落ちない"}" if settled.positive?
       facts << (untried == code ? '壊して試していない' : "#{untried.size} ファイルは壊して試していない") if untried.any?
       weak = missed.positive? || untried.any? || old.include?('missed')
-      reason = @said['見張り'] unless blank?('見張り') || @said['見張り'].match?(NONE)
+      reason = given('見張り')
       @faults << "見張り has to say why this is enough: #{facts.join('。')}#{" (#{untried.first(5).join(', ')})" if untried.any?}" if weak && !reason
       [*facts, *reason].join('。')
     end
