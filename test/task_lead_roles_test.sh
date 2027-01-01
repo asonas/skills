@@ -93,7 +93,7 @@ done
 REX_BLOCK=block:other "$script" say "$lead" hello > /dev/null || fail "a plain lead needs the parent now"
 
 # --- What each role is told and what it can never do.
-for role in researcher executor perf lander; do
+for role in researcher formalizer executor perf lander; do
     name="$(start "$gadget" "$role" "yk-$role")" || fail "start $role"
     opened_in gadget "the $role"
     launched > "$tmp/launch"
@@ -113,7 +113,9 @@ for role in researcher executor perf lander; do
     [ -s "$tmp/files" ] || fail "$role has nothing to read"
     while read -r file; do [ -f "$file" ] || fail "$role is sent to a missing file: $file"; done < "$tmp/files"
     [ -x "$(sed -n 's/^Evidence: //p' "$tmp/launch")" ] || fail "$role cannot run evidence"
-    case "$role" in researcher|lander)
+    [ "$role" = executor ] || grep -q "/$role\.md$" "$tmp/files" || fail "$role does not read its own page"
+    case "$role" in researcher|formalizer|lander)
+        grep -q '^Coder: none' "$tmp/launch" || fail "$role is told to write code"
         if grep -q 'task-lead/SKILL.md$' "$tmp/files"; then fail "$role reads how to write code"; fi ;;
     esac
     "$script" close "$name" > /dev/null || fail "close $role"
@@ -134,14 +136,23 @@ start "$gadget" executor yk-2 > /dev/null || fail "another repository was blocke
 lander="$(start "$tmp/link" lander yk-1)" || fail "a lander next to its executor"
 opened_in widget "a role started through a link"
 refused "a second lander for one item" start "$widget" lander yk-1
+formalizer="$(start "$widget" formalizer yk-2)" || fail "a formalizer for the next item while another is being built"
+refused "a second formalizer for one item" start "$widget" formalizer yk-2
+start "$widget" formalizer yk-5 > /dev/null || fail "a formalizer blocked the one for another item"
 researcher="$(start "$widget" researcher yk-9)" || fail "a researcher next to the others"
 finish "$researcher"
 refused "a second researcher" start "$widget" researcher yk-8
 finish "$executor"
 "$script" report "$executor" --doing "x" --waiting ci > /dev/null
-refused "an executor while another waits for CI" start "$widget" executor yk-2
+refused "an executor while another waits for CI" start "$widget" executor yk-4
 "$script" report "$executor" --doing "x" > /dev/null
 refused "a second executor for an item whose change waits to land" start "$widget" executor yk-1
+refused "an executor before the table of its item is ready" start "$widget" executor yk-2
+grep -q "$formalizer .*formalizer of yk-2" "$tmp/err" || fail "the executor was refused for another reason: $(cat "$tmp/err")"
+refused "a perf before the table of its item is ready" start "$widget" perf yk-2
+rm "$(pane_of "$formalizer")"
+refused "an executor after the formalizer was lost before its table was ready" start "$widget" executor yk-2
+finish "$formalizer"
 FAKE_DOWN=1 refused "a role while Rex does not tell what the others do" start "$widget" executor yk-2
 other="$(start "$widget" executor yk-2)" || fail "a finished executor still blocked the next item"
 
@@ -171,7 +182,7 @@ send() { input "$2" "${3:-hello}" "${4:-name}" | "$script" guard "$MUSE_TASK_STA
 denied() { send "$@" || fail "the guard failed for $1 -> $2"; jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$tmp/verdict" > /dev/null; }
 sent() { cat "$MUSE_TASK_STATE/messages/$1.jsonl" 2>/dev/null | grep -c . || true; }
 elsewhere="$(start "$gadget" lander yk-1)"
-for pair in "$executor $lander" "$lander $executor" "$executor $researcher" "$researcher $other"; do
+for pair in "$executor $lander" "$lander $executor" "$executor $researcher" "$researcher $other" "$other $formalizer"; do
     if denied $pair; then fail "refused: $pair"; fi
 done
 for to in "$other" "$elsewhere" "$lead" "$lost" "$lander" oyakata "uds:/tmp/cc-socks/1.sock" "" "../$executor" "$executor [3fa9c1]"; do
@@ -180,7 +191,7 @@ done
 mv "$(pane_of "$executor")" "$tmp/pane"
 denied "$lander" "$executor" || fail "a message to a session that is gone"
 mv "$tmp/pane" "$(pane_of "$executor")"
-[ "$(sent yk-1)" = 3 ] && [ "$(sent yk-2)" = 1 ] && [ "$(sent yk-9)" = 0 ] || fail "messages counted for the wrong item"
+[ "$(sent yk-1)" = 3 ] && [ "$(sent yk-2)" = 2 ] && [ "$(sent yk-9)" = 0 ] || fail "messages counted for the wrong item"
 "$script" take "$executor" > /dev/null
 denied "$lander" "$executor" || fail "interrupted asonas's talk with the executor"
 "$script" release "$executor" > /dev/null

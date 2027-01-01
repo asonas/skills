@@ -48,11 +48,12 @@ Who writes the code is set per machine in ~/.config/muse-task/config.json
 (MUSE_TASK_CONFIG overrides the path): {"coder": "claude"} makes the lead write
 it itself without Codex. "codex", or no file, has the lead use a Codex coder.
 Keep a lead that opened a pull request until the request is merged or closed.
---role starts a session for one job of bantou's work: researcher, executor, perf
-or lander. --item names the yarukoto item it works on. Only the parent's terminal
-may start, answer or close a role. A repository, named by its main checkout, has
-one researcher, one executor or perf that has not finished, and one lander for
-each item.
+--role starts a session for one job of bantou's work: researcher, formalizer,
+executor, perf or lander. --item names the yarukoto item it works on. Only the
+parent's terminal may start, answer or close a role. A repository, named by its
+main checkout, has one researcher, one executor or perf that has not finished,
+and one formalizer and one lander for each item. No executor or perf starts on
+an item before its formalizer is done.
 "unrecorded" in ls means that a start was cut short before Rex's answer was
 saved, so the session may be running.
 --needs names who has to act: "asonas: <what>" or "<person>: <what>".
@@ -160,7 +161,7 @@ hook_settings() {
 
 role_prefix() {
     case "$1" in
-        researcher) echo rsch ;; executor) echo exec ;; perf) echo perf ;; lander) echo land ;; *) echo lead ;;
+        researcher) echo rsch ;; formalizer) echo form ;; executor) echo exec ;; perf) echo perf ;; lander) echo land ;; *) echo lead ;;
     esac
 }
 
@@ -188,8 +189,8 @@ parse_options() {
     done
     [ -n "$ROLE$ITEM" ] || return 0
     case "$ROLE" in
-        researcher|executor|perf|lander) ;;
-        *) die "--role takes researcher, executor, perf or lander" ;;
+        researcher|formalizer|executor|perf|lander) ;;
+        *) die "--role takes researcher, formalizer, executor, perf or lander" ;;
     esac
     [[ "$ITEM" =~ ^yk-[0-9a-z-]+$ ]] || die "--role needs --item with the ID of a yarukoto item"
     # The tab also shows the role, within the same 128 characters.
@@ -208,15 +209,21 @@ refuse_second() {
         [ -n "$role" ] && [ "$(meta "$name" repo)" = "$repo" ] || continue
         case "$ROLE:$role" in
             researcher:researcher|executor:executor|executor:perf|perf:executor|perf:perf) ;;
-            lander:lander) [ "$item" = "$ITEM" ] || continue ;;
+            formalizer:formalizer|lander:lander|executor:formalizer|perf:formalizer) [ "$item" = "$ITEM" ] || continue ;;
             *) continue ;;
         esac
         state="$(status_of "$name")"
         case "$state" in
-            gone) continue ;;
+            gone)
+                # A formalizer that is lost may leave its table unfinished.
+                [ "$ROLE" = formalizer ] || [ "$role" != formalizer ] || [ "$(result_status "$d/result.md")" = done ] \
+                    || die "$name was lost before the table of $item was done; close it, and build only from a table that is done"
+                continue ;;
             unreachable) die "cannot reach Rex, so $name may still be working" ;;
             unrecorded) die "the start of $name was cut short, so it may be running: look for its tab in the Rex session $(rex_session_of "$name"), and run muse-task close $name once there is none" ;;
         esac
+        # What the formalizer wrote is there to be built.
+        [ "$ROLE" = formalizer ] || [ "$role" != formalizer ] || ! finished "$name" "$state" || continue
         # A change that only waits to land leaves room for other work.
         [ "$ROLE" = researcher ] || [ "$item" = "$ITEM" ] || ! finished "$name" "$state" || continue
         die "$name already works here as the $role of $item ($state); answer it with say, or close it first"
@@ -301,7 +308,7 @@ cmd_start() {
         session="$name"
         label="$(printf '%s' "${ROLE:0:1}" | tr a-z A-Z)${ROLE:1}: $label"
         environment+=("MUSE_TASK_SELF=$name")
-        case "$ROLE" in researcher|lander) coder_line="Coder: none (this role does not write code)" ;; esac
+        case "$ROLE" in researcher|formalizer|lander) coder_line="Coder: none (this role does not write code)" ;; esac
         prompt="Read all of these files in full, and act as the ${ROLE} they describe:
 $(role_files "$ROLE")
 Role: ${ROLE}
