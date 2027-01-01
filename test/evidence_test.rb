@@ -337,6 +337,7 @@ class EvidenceTest < Minitest::Test
       assert_equal result, last('plant')['result']
     end
     assert_equal 'no: reads a server', last('plant')['confined']
+    assert_match(/say why/, assert_evidence(2, 'plant', '--note', 'x', '--unconfined', ' ', *says, dir: dir))
     # And a check that fails anyway notices nothing.
     out, code = plant(dir, WEAK, check: script("puts 'test a ... FAILED'; exit 1"))
     assert_equal 2, code

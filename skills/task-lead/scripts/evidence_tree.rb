@@ -24,10 +24,52 @@ module Evidence
 
   def ancestor?(old, new) = Open3.capture2e('git', 'merge-base', '--is-ancestor', old, new).last.success?
 
+  def windows? = Gem.win_platform?
+
   def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
   # The session that runs this, as muse-task calls it.
   def session = ENV['MUSE_TASK_SELF'].to_s.empty? ? nil : ENV['MUSE_TASK_SELF']
+
+  # All that a check on Windows starts. Git Bash leaves children whose parent has
+  # ended, and taskkill finds only those that still have one.
+  class Job
+    STILL_ACTIVE = 259
+
+    def initialize(pid)
+      @job = call('CreateJobObjectW', nil, nil)
+      query_set_quota_and_terminate = 0x1101
+      process = call('OpenProcess', query_set_quota_and_terminate, 0, pid)
+      begin
+        call('AssignProcessToJobObject', @job, process)
+      rescue Error
+        raise unless ended?(process)
+      ensure
+        call('CloseHandle', process)
+      end
+    end
+
+    def stop = call('TerminateJobObject', @job, 1)
+
+    def close = call('CloseHandle', @job)
+
+    private
+
+    def ended?(process)
+      code = Fiddle::Pointer.malloc(4, Fiddle::RUBY_FREE)
+      call('GetExitCodeProcess', process, code)
+      code[0, 4].unpack1('L') != STILL_ACTIVE
+    end
+
+    # Each of these functions returns a handle or a BOOL, of which only the low 32 bits count.
+    def call(name, *args)
+      types = args.map { |arg| arg.is_a?(Integer) ? Fiddle::TYPE_INT : Fiddle::TYPE_VOIDP }
+      result = Fiddle::Function.new(Fiddle.dlopen('kernel32.dll')[name], types, Fiddle::TYPE_VOIDP).call(*args)
+      raise Error, "#{name}: Windows error #{Fiddle.win32_last_error}" if (result.to_i & 0xffffffff).zero?
+
+      result
+    end
+  end
 
   # Starting a check and stopping all of it.
   module Child
@@ -41,17 +83,26 @@ module Evidence
       first, *rest = within + command
       offset = File.size(log)
       started = Evidence.clock
-      pid = Process.spawn([first, first], *rest, chdir: dir, in: File::NULL, out: [log, 'a'], err: %i[child out], pgroup: true)
+      # The check gets the path conversion of Git Bash back, which the entry point turned off.
+      env, group = Evidence.windows? ? [{ 'MSYS_NO_PATHCONV' => nil }, :new_pgroup] : [{}, :pgroup]
+      pid = File.open(log, 'a') do |out|
+        # A child on Windows starts to write where the file was left, not at its end.
+        out.seek(0, IO::SEEK_END)
+        Process.spawn(env, [first, first], *rest, chdir: dir, in: File::NULL, out: out, err: %i[child out], group => true)
+      end
       late = false
       begin
+        job = Job.new(pid) if Evidence.windows?
         Timeout.timeout(limit) { Process.wait(pid) }
       rescue Timeout::Error
         late = true
-        stop(pid)
+        job ? job.stop : stop(pid)
         Process.wait(pid)
       rescue Exception # An interrupted check must not go on by itself.
-        stop(pid)
+        job ? job.stop : stop(pid)
         raise
+      ensure
+        job&.close
       end
       exit = $?.exitstatus
       Outcome.new(exit, (Evidence.clock - started).round(1), late, Output.read(File.binread(log, nil, offset) || '', failed))
@@ -61,6 +112,8 @@ module Evidence
 
     # A stopped process starts no more children, so none is overlooked.
     def stop(pid)
+      return Process.kill(:KILL, pid) if Evidence.windows?
+
       Process.kill(:STOP, pid)
       children(pid).each { |child| stop(child) }
       Process.kill(:KILL, pid)

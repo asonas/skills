@@ -57,8 +57,9 @@ module Evidence
     Planted bugs run where they can write only to the worktree, to temporary folders and to
     the caches of build tools, reach only this machine, and cannot read the keychain. Inside
     another sandbox, such as Claude Code's, that one holds instead. --unconfined lifts it for
-    checks that cannot run there. A tool that starts a sandbox of its own fails with
-    "sandbox_apply: Operation not permitted". swift build and swift test need --disable-sandbox.
+    checks that cannot run there, and is needed on Windows, where nothing confines them.
+    A tool that starts a sandbox of its own fails with "sandbox_apply: Operation not
+    permitted". swift build and swift test need --disable-sandbox.
     xcodebuild needs these for the build and for the test, and signs without a certificate:
       -IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1
       'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox'
@@ -85,7 +86,7 @@ module Evidence
     def initialize(tree, command, options)
       @tree = tree
       @command = command
-      @build = ['/bin/bash', '-c', options[:build]] if options[:build]
+      @build = [Evidence.windows? ? 'bash' : '/bin/bash', '-c', options[:build]] if options[:build]
       @failed = options[:failed]
       @unconfined = options[:unconfined]
       @outer = Evidence.sandboxed?
@@ -133,6 +134,8 @@ module Evidence
 
   # A sandbox cannot start another one.
   def sandboxed?
+    return false if windows?
+
     check = Fiddle::Function.new(Fiddle.dlopen('/usr/lib/libSystem.B.dylib')['sandbox_check'],
                                  [Fiddle::TYPE_INT, Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
     check.call(Process.pid, nil, 0) == 1
@@ -141,6 +144,8 @@ module Evidence
   # Where planted bugs run. A bug can switch off the very line that keeps a
   # test away from real files or a real server.
   def confinement(top)
+    raise Error, 'Windows has nothing that confines planted bugs: if this check may run without, say why with --unconfined' if windows?
+
     caches = %w[Library/Caches/org.swift.swiftpm Library/org.swift.swiftpm .swiftpm .cargo/registry .npm/_cacache]
     writable = [top, File.realpath(Dir.tmpdir), '/private/tmp', '/private/var/tmp', '/private/var/folders', '/dev', *caches.map { |path| File.join(Dir.home, path) }]
     ['/usr/bin/sandbox-exec', '-p', <<~PROFILE]
@@ -260,7 +265,8 @@ module Evidence
   end
 
   # Far more than one build causes. Otherwise --build would make the next bug wait.
-  def busy? = Open3.capture2('sysctl', '-n', 'vm.loadavg').first[/[\d.]+/].to_f > 8 * Etc.nprocessors
+  # Windows keeps no such average.
+  def busy? = !windows? && Open3.capture2('sysctl', '-n', 'vm.loadavg').first[/[\d.]+/].to_f > 8 * Etc.nprocessors
 
   # The bugs for the changed lines in their order, and the lines where none fits.
   def small_bugs(tree, base, files)
@@ -446,7 +452,11 @@ module Evidence
   def about_bugs(parser, options)
     parser.on('--build COMMAND') { |v| options[:build] = v }
     parser.on('--failed REGEXP', Regexp) { |v| options[:failed] = v }
-    parser.on('--unconfined REASON') { |v| options[:unconfined] = v }
+    parser.on('--unconfined REASON') do |v|
+      raise Error, 'say why after --unconfined' if v.strip.empty?
+
+      options[:unconfined] = v
+    end
   end
 
   # The command that comes after "--". The options before it go to the block.
