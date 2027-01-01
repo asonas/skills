@@ -9,7 +9,8 @@ module Evidence
     ASK = '判断が必要'
     NOT_YET = 'まだ入れない'
     FIRST = %w[変更 場所 入ると動く物 間違っていたら 確かめた 見ていない].freeze
-    NEEDED = { READY => FIRST, ASK => [*FIRST, '問い'], NOT_YET => %w[変更 理由] }.freeze
+    TO_DO = 'asonas がする事'
+    NEEDED = { READY => FIRST, ASK => [*FIRST, '問い'], NOT_YET => ['変更', '理由', '直し方', '次', TO_DO] }.freeze
     # What asonas said to the question of the last card.
     ANSWER = 'asonas の答え'
     OPTIONAL = ['画像', '試すなら', 'こちらで決めた事', ANSWER].freeze
@@ -80,12 +81,21 @@ module Evidence
     def lines
       check_words
       stop_on_faults
-      return @said.slice('変更', '理由') if @verdict == NOT_YET
+      return waiting if @verdict == NOT_YET
 
       shown = @said.slice('変更', '入ると動く物', '間違っていたら', '確かめた')
       OPTIONAL.each { |key| shown[key] = @said[key] unless blank?(key) }
       shown['見ていない'] = unseen
       shown.merge(facts)
+    end
+
+    # Nothing is asked here, so the card has to tell how the change goes on
+    # without an answer, and where to object to a fix that was not asked about.
+    def waiting
+      shown = @said.slice(*NEEDED[NOT_YET])
+      return shown if @said['直し方'].match?(NONE)
+
+      shown.merge(TO_DO => "#{@said[TO_DO].delete_suffix('。')}。直し方を変えたい時は番頭に伝える")
     end
 
     # What the machine knows. A question may come before everything is checked.

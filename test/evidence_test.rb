@@ -153,6 +153,11 @@ class EvidenceTest < Minitest::Test
     path
   end
 
+  def waiting(**changes)
+    { 判定: 'まだ入れない', 理由: '合計が小数になる', 直し方: '1 円未満を切り捨てる', 次: '作った役が直している。済んだら確かめ直し、入れてよいかをここで聞く',
+      'asonas がする事': 'なし。' }.merge(changes)
+  end
+
   def card(dir: @repo, **changes) = evidence('card', review(**changes), dir: dir)
 
   def verify(**changes) = evidence('verify', review(**changes))
@@ -604,10 +609,27 @@ class EvidenceTest < Minitest::Test
     assert_match(/^- 検査: 全テスト 3 件が通った/, card(**question).first)
   end
 
-  def test_what_is_not_ready_only_tells_why
-    out, code = card(判定: 'まだ入れない', 理由: '合計が小数になるので、作った役が直している', 場所: nil, 確かめた: nil)
-    assert_equal [0, "**まだ入れない** widget: 会員は 100 円を超えると 10 円引きになる\n\n- 理由: 合計が小数になるので、作った役が直している\n"], [code, out]
-    assert_match(/only what is 入れてよい can enter main/, verify(判定: 'まだ入れない', 理由: 'x').first)
+  def test_what_is_not_ready_tells_how_it_goes_on
+    out, code = card(**waiting(場所: nil, 確かめた: nil))
+    assert_equal [0, <<~CARD], [code, out]
+      **まだ入れない** widget: 会員は 100 円を超えると 10 円引きになる
+
+      - 理由: 合計が小数になる
+      - 直し方: 1 円未満を切り捨てる
+      - 次: 作った役が直している。済んだら確かめ直し、入れてよいかをここで聞く
+      - asonas がする事: なし。直し方を変えたい時は番頭に伝える
+    CARD
+    %w[理由 直し方 次 asonas\ がする事].each do |line|
+      assert_match(/this cannot be shown as まだ入れない:\n  #{line} is empty$/, card(**waiting(line.to_sym => nil)).first)
+    end
+    assert_match(/only what is 入れてよい can enter main/, verify(**waiting).first)
+  end
+
+  # Nothing may hide that asonas has to answer about the change ahead of this one.
+  def test_a_change_behind_another_one_tells_what_that_one_needs_from_asonas
+    behind = waiting(次: '返品の変更が入ったら、取り込んで確かめ直す', 'asonas がする事': '返品の変更に、Rex の widget のタブで答える')
+    assert_match(/^- asonas がする事: 返品の変更に、Rex の widget のタブで答える。直し方を変えたい時は番頭に伝える$/, card(**behind).first)
+    assert_match(/^- 直し方: なし\n- 次: .*\n- asonas がする事: 返品の変更に、Rex の widget のタブで答える$/, card(**behind, 直し方: 'なし').first)
   end
 
   def test_verify_holds_only_for_what_asonas_saw
@@ -681,7 +703,7 @@ class EvidenceTest < Minitest::Test
     { 変更: '20 円引きになる', 入ると動く物: '本番の DB を移行する', 間違っていたら: '戻せない', 見ていない: '返品の時の値段' }.each do |line, other|
       assert_match(/print it and ask again: #{line}$/, verify(**answered, line => other).first)
     end
-    assert_equal 0, card(判定: 'まだ入れない', 理由: 'x').last
+    assert_equal 0, card(**waiting).last
     assert_match(/the last card was まだ入れない/, verify(**answered).first)
 
     assert_equal 0, card(判定: '判断が必要', 問い: 'このまま入れてよいですか？', **asked).last
