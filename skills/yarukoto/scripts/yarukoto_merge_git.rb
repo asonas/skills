@@ -62,7 +62,7 @@ module Yarukoto
     private_class_method :check_leads
 
     def initialize(dir)
-      raise Error, 'expected an absolute checkout path' unless dir.is_a?(String) && dir.start_with?('/') && File.directory?(dir)
+      raise Error, 'expected an absolute checkout path' unless dir.is_a?(String) && File.absolute_path?(dir) && File.directory?(dir)
 
       @dir = File.realpath(dir)
     end
