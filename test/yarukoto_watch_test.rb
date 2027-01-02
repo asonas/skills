@@ -686,8 +686,10 @@ class YarukotoWatchTest < Minitest::Test
     assert_equal '2.345678', Yarukoto.watch_target("#{SLACK}?thread_ts=2.345678")[:message_ts]
     assert_nil Yarukoto.watch_target('https://example.com/x')
     out, = run_yk('watch', '--plist')
-    lint, err, status = Open3.capture3('plutil', '-lint', '-', stdin_data: out)
-    assert status.success?, lint + err
+    if RUBY_PLATFORM.include?('darwin')
+      lint, err, status = Open3.capture3('plutil', '-lint', '-', stdin_data: out)
+      assert status.success?, lint + err
+    end
     entries = out.scan(/<key>Weekday<\/key><integer>(\d)<\/integer><key>Hour<\/key><integer>(\d+)<\/integer><key>Minute<\/key><integer>(\d+)<\/integer>/).map { |v| v.map(&:to_i) }
     expected = (1..5).flat_map { |d| ((9..19).flat_map { |h| [0, 30].map { |m| [d, h, m] } } + [[d, 20, 0]]) }
     assert_equal expected, entries
