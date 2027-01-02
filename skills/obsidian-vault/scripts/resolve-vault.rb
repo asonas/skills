@@ -6,6 +6,22 @@ module ObsidianVault
   module_function
 
   def resolve(name = 'asonas', path: ENV['OBSIDIAN_VAULT'])
+    matches = opened(name)
+    abort "Expected one registered vault named #{name}; found #{matches.size}" unless matches.size == 1
+
+    registered = matches.first
+    unless File.absolute_path?(registered) && File.directory?(File.join(registered, '.obsidian'))
+      abort "Registered vault is missing or invalid: #{registered}"
+    end
+    resolved = File.realpath(registered)
+    if path && (path.empty? || !File.directory?(path) || File.realpath(path) != resolved)
+      abort "Explicit vault path does not match registered vault #{name}: #{path}"
+    end
+    resolved
+  end
+
+  # The app knows a vault only by the name of its folder.
+  def opened(name)
     config = ENV.fetch('OBSIDIAN_CONFIG') {
       dir = Gem.win_platform? ? ENV.fetch('APPDATA') : File.expand_path('~/Library/Application Support')
       File.join(dir, 'obsidian/obsidian.json')
@@ -17,20 +33,9 @@ module ObsidianVault
       abort "Cannot read Obsidian registration: #{error.message}"
     end
     abort 'Invalid Obsidian vault registry' unless vaults.is_a?(Hash)
-    matches = vaults.values.select do |entry|
-      entry.is_a?(Hash) && entry['path'].is_a?(String) && File.basename(entry['path']) == name
+    vaults.values.filter_map do |entry|
+      entry['path'] if entry.is_a?(Hash) && entry['path'].is_a?(String) && File.basename(entry['path']) == name
     end
-    abort "Expected one registered vault named #{name}; found #{matches.size}" unless matches.size == 1
-
-    registered = matches.first.fetch('path')
-    unless File.absolute_path?(registered) && File.directory?(File.join(registered, '.obsidian'))
-      abort "Registered vault is missing or invalid: #{registered}"
-    end
-    resolved = File.realpath(registered)
-    if path && (path.empty? || !File.directory?(path) || File.realpath(path) != resolved)
-      abort "Explicit vault path does not match registered vault #{name}: #{path}"
-    end
-    resolved
   end
 end
 
