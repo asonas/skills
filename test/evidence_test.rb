@@ -13,6 +13,7 @@ class EvidenceTest < Minitest::Test
   parallelize_me!
 
   SCRIPT = File.expand_path('../skills/task-lead/scripts/evidence.rb', __dir__)
+  MAC = RUBY_PLATFORM.include?('darwin')
   HOME_IS_OPEN = begin
     File.write(File.join(Dir.home, ".evidence-test-#{Process.pid}"), '')
     File.delete(File.join(Dir.home, ".evidence-test-#{Process.pid}")) == 1
@@ -54,7 +55,7 @@ class EvidenceTest < Minitest::Test
     git('switch', '-q', '-c', 'discount')
     @tip = commit('Give members a discount', 'price.rb' => CODE, 'price_test.rb' => CHECK)
     fake_gh
-    fake_sysctl
+    fake_uptime
     load_is(1)
     main_is(@base)
     checks({})
@@ -87,16 +88,17 @@ class EvidenceTest < Minitest::Test
     SH
   end
 
-  # Gives the next load, and the last one again and again. The real load of
-  # this Mac must not decide how long a test takes.
-  def fake_sysctl
-    tool('sysctl', <<~SH)
-      head -1 '#{@tmp}/load'
-      [ "$(wc -l < '#{@tmp}/load')" -eq 1 ] || sed -i '' 1d '#{@tmp}/load'
+  # Says what this machine says, but with the next load, and the last one again
+  # and again. The real load must not decide how long a test takes.
+  def fake_uptime
+    tool('uptime', <<~SH)
+      cd '#{@tmp}'
+      /usr/bin/uptime | sed -E "s/(averages?: )[0-9.]+/\\1$(head -1 load).00/"
+      [ "$(wc -l < load)" -eq 1 ] || { tail -n +2 load > rest && mv rest load; }
     SH
   end
 
-  def load_is(*averages) = File.write(File.join(@tmp, 'load'), averages.map { |average| "{ #{average}.00 1.00 1.00 }\n" }.join)
+  def load_is(*averages) = File.write(File.join(@tmp, 'load'), averages.map { |average| "#{average}\n" }.join)
 
   def tool(name, script)
     path = File.join(@tmp, 'bin', name)
@@ -301,7 +303,7 @@ class EvidenceTest < Minitest::Test
   end
 
   # A test that waits for something fails then, as if it had noticed the bug.
-  def test_nothing_is_planted_while_the_mac_is_too_busy
+  def test_nothing_is_planted_while_the_machine_is_too_busy
     dir = checkout
     mutate = ->(minutes) { ['mutate', '--base', @base, '--minutes', minutes, *ruby('price_test.rb')] }
     load_is(9999)
@@ -315,6 +317,9 @@ class EvidenceTest < Minitest::Test
     load_is(1, 1, 9999)
     assert_evidence 0, *mutate['0.05'], dir: dir
     assert_equal 1, last('mutate')['bugs'].size, 'it went on when the load was high again'
+
+    tool('uptime', 'echo up 1 day')
+    assert_match(/does not tell how busy/, assert_evidence(2, *mutate['0.05'], dir: dir))
   end
 
   # Neither a file that no longer loads nor a check that never ends was noticed by a test.
@@ -369,7 +374,7 @@ class EvidenceTest < Minitest::Test
 
   # A bug may switch off what keeps a test away from the real files.
   def test_a_planted_bug_cannot_write_outside_the_worktree
-    sandboxed = Open3.capture2e('/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)', '/usr/bin/true').last.exitstatus == 71
+    sandboxed = MAC && Open3.capture2e('/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)', '/usr/bin/true').last.exitstatus == 71
     skip 'the sandbox around this test lets it write to the home folder' if sandboxed && HOME_IS_OPEN
     outside = File.join(Dir.home, ".evidence-test-outside-#{Process.pid}")
     git('switch', '-q', 'main')
@@ -383,6 +388,20 @@ class EvidenceTest < Minitest::Test
     assert_equal 0, code, out
   ensure
     FileUtils.rm_f(outside) if outside
+  end
+
+  # Whoever reaches Docker can stop what the machine serves.
+  def test_a_planted_bug_cannot_reach_the_services_of_a_linux_machine
+    skip 'other systems confine it in another way' unless RUBY_PLATFORM.include?('linux')
+    service = TCPServer.new('127.0.0.1', 0)
+    look = <<~RUBY
+      require 'socket'
+      puts Dir.children('/run')
+      TCPSocket.new('127.0.0.1', #{service.addr[1]}) rescue puts 'refused'
+      Process.kill(0, #{Process.pid}) rescue puts 'alone'
+    RUBY
+    out, = Open3.capture2e(RbConfig.ruby, '-r', SCRIPT, '-e', 'exec(*Evidence.confinement(Dir.pwd), *ARGV)', RbConfig.ruby, '-e', look, chdir: @repo)
+    assert_equal "refused\nalone\n", out
   end
 
   def test_plant_takes_the_edit_back_out_and_keeps_it

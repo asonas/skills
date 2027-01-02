@@ -48,17 +48,19 @@ module Evidence
     checks in the repository count: a test file from elsewhere is gone later.
     mutate and plant edit files, so they run only in a worktree with a detached HEAD, made
     for checking. If one is killed, the next command there takes its bug out first. They wait
-    while this Mac is overloaded: a test that fails for want of time has noticed nothing.
+    while the machine is overloaded: a test that fails for want of time has noticed nothing.
     --only   is a file or a folder from the top of the repository. Leave out what COMMAND does
              not build or load. The card tells asonas that nothing was tried there.
     --build  has to succeed with the bug in place; otherwise the bug does not count.
     --failed finds a failed test in the output. XCTest, Swift Testing, cargo test, node --test,
              Vitest, minitest, test-unit, RSpec, unittest, dotnet test and Gradle need none.
     Planted bugs run where they can write only to the worktree, to temporary folders and to
-    the caches of build tools, reach only this machine, and cannot read the keychain. Inside
-    another sandbox, such as Claude Code's, that one holds instead. --unconfined lifts it for
-    checks that cannot run there, and is needed on Windows, where nothing confines them.
-    A tool that starts a sandbox of its own fails with "sandbox_apply: Operation not
+    the caches of build tools, reach only this machine, and cannot read the keychain. On a
+    Mac, inside another sandbox such as Claude Code's, that one holds instead. On Linux this
+    needs bubblewrap, and they reach only servers that they started themselves: neither Docker
+    nor a database that already runs. --unconfined lifts it for checks that cannot run there,
+    and is needed on Windows, where nothing confines them.
+    On a Mac, a tool that starts a sandbox of its own fails with "sandbox_apply: Operation not
     permitted". swift build and swift test need --disable-sandbox.
     xcodebuild needs these for the build and for the test, and signs without a certificate:
       -IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1
@@ -132,9 +134,9 @@ module Evidence
 
   module_function
 
-  # A sandbox cannot start another one.
+  # A sandbox of macOS cannot start another one.
   def sandboxed?
-    return false if windows?
+    return false unless mac?
 
     check = Fiddle::Function.new(Fiddle.dlopen('/usr/lib/libSystem.B.dylib')['sandbox_check'],
                                  [Fiddle::TYPE_INT, Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
@@ -147,7 +149,10 @@ module Evidence
     raise Error, 'Windows has nothing that confines planted bugs: if this check may run without, say why with --unconfined' if windows?
 
     caches = %w[Library/Caches/org.swift.swiftpm Library/org.swift.swiftpm .swiftpm .cargo/registry .npm/_cacache]
-    writable = [top, File.realpath(Dir.tmpdir), '/private/tmp', '/private/var/tmp', '/private/var/folders', '/dev', *caches.map { |path| File.join(Dir.home, path) }]
+    writable = [top, File.realpath(Dir.tmpdir), *caches.map { |path| File.join(Dir.home, path) }]
+    return bubblewrap([*writable, '/tmp', '/var/tmp']) unless mac?
+
+    writable.push('/private/tmp', '/private/var/tmp', '/private/var/folders', '/dev')
     ['/usr/bin/sandbox-exec', '-p', <<~PROFILE]
       (version 1)
       (allow default)
@@ -157,6 +162,14 @@ module Evidence
       (allow network-outbound (remote ip "localhost:*"))
       (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.secd"))
     PROFILE
+  end
+
+  # Neither a read-only file system nor a network of its own keeps a bug away
+  # from the sockets in /run, where Docker, systemd and the keyring listen, or
+  # from the other programs of the same user, which it could stop.
+  def bubblewrap(writable)
+    ['bwrap', '--unshare-pid', '--die-with-parent', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run',
+     *writable.flat_map { |path| ['--bind-try', path, path] }, '--']
   end
 
   # Every file that the change adds, edits or deletes. A moved file counts as two.
@@ -251,22 +264,27 @@ module Evidence
   end
 
   def require_calm(options)
-    raise Error, "this Mac was too busy for #{options[:minutes]} minutes, so nothing was planted: try again later" unless calm_by?(clock + (options[:minutes] * 60))
+    raise Error, "the machine was too busy for #{options[:minutes]} minutes, so nothing was planted: try again later" unless calm_by?(clock + (options[:minutes] * 60))
   end
 
-  # A test that waits for something fails when the Mac has no time for it, and
-  # that would look like a bug that was noticed.
+  # A test that waits for something fails when the machine has no time for it,
+  # and that would look like a bug that was noticed.
   def calm_by?(deadline)
     return true unless busy?
 
-    warn 'evidence: waits, because this Mac is too busy'
+    warn 'evidence: waits, because the machine is too busy'
     sleep 1 while (still = busy?) && clock < deadline
     !still
   end
 
   # Far more than one build causes. Otherwise --build would make the next bug wait.
   # Windows keeps no such average.
-  def busy? = !windows? && Open3.capture2('sysctl', '-n', 'vm.loadavg').first[/[\d.]+/].to_f > 8 * Etc.nprocessors
+  def busy?
+    return false if windows?
+
+    average = Open3.capture2({ 'LC_ALL' => 'C' }, 'uptime').first[/load averages?: ([\d.]+)/, 1] or raise Error, 'uptime does not tell how busy the machine is'
+    average.to_f > 8 * Etc.nprocessors
+  end
 
   # The bugs for the changed lines in their order, and the lines where none fits.
   def small_bugs(tree, base, files)

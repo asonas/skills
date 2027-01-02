@@ -26,6 +26,8 @@ module Evidence
 
   def windows? = Gem.win_platform?
 
+  def mac? = RUBY_PLATFORM.include?('darwin')
+
   def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
   # The session that runs this, as muse-task calls it.
@@ -121,14 +123,23 @@ module Evidence
       nil
     end
 
-    # swift test gives xctest a process group of its own, and ps cannot start
-    # inside Claude Code's sandbox, so libproc has to name the children.
+    # swift test gives xctest a process group of its own, so the group does not
+    # hold them all. On a Mac, ps cannot start inside Claude Code's sandbox, so
+    # libproc has to name them there.
     def children(pid)
+      return Dir.children('/proc').grep(/\A\d+\z/).map(&:to_i).select { |other| parent(other) == pid } unless Evidence.mac?
+
       @list ||= Fiddle::Function.new(Fiddle.dlopen('/usr/lib/libproc.dylib')['proc_listchildpids'],
                                      [Fiddle::TYPE_INT, Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
       buffer = Fiddle::Pointer.malloc(4096, Fiddle::RUBY_FREE)
       count = @list.call(pid, buffer, 4096)
       count.positive? ? buffer[0, 4 * count].unpack('l*') : []
+    end
+
+    def parent(pid)
+      File.binread("/proc/#{pid}/status")[/^PPid:\s+(\d+)/, 1].to_i
+    rescue Errno::ENOENT, Errno::ESRCH
+      nil # It has ended since.
     end
   end
 
