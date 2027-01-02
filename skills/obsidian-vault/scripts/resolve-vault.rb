@@ -5,8 +5,8 @@ require 'json'
 module ObsidianVault
   module_function
 
-  def resolve(name = 'asonas', path: ENV['OBSIDIAN_VAULT'])
-    matches = opened(name)
+  def resolve(name = 'asonas', path: ENV['OBSIDIAN_VAULT'], headless: RUBY_PLATFORM.include?('linux') && !ENV.key?('OBSIDIAN_CONFIG'))
+    matches = headless ? synced(name) : opened(name)
     abort "Expected one registered vault named #{name}; found #{matches.size}" unless matches.size == 1
 
     registered = matches.first
@@ -36,6 +36,17 @@ module ObsidianVault
     vaults.values.filter_map do |entry|
       entry['path'] if entry.is_a?(Hash) && entry['path'].is_a?(String) && File.basename(entry['path']) == name
     end
+  end
+
+  # Obsidian Headless knows a vault by its name in Obsidian Sync.
+  def synced(name)
+    settings = ENV['XDG_CONFIG_HOME'].to_s
+    settings = File.expand_path('~/.config') if settings.empty?
+    vaults = Dir.glob(File.join(settings, 'obsidian-headless/sync/*/config.json')).map { |config| JSON.parse(File.read(config)) }
+    vaults.select { |vault| vault['vaultName'] == name }.map { |vault| vault.fetch('vaultPath') }
+  rescue JSON::ParserError, KeyError, SystemCallError => error
+    # An error of JSON quotes what it has read.
+    abort "Cannot read the settings of Obsidian Headless: #{error.class}. They hold the key of the vault, so do not print them."
   end
 end
 

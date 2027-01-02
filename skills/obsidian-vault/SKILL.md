@@ -26,9 +26,9 @@ VAULT_DIR=$(mise exec -- ruby <skill-dir>/scripts/resolve-vault.rb asonas) || ex
 ```
 
 - 成功時の標準出力は検証済みの絶対パス1行。以下や他のスキルの `$VAULT_DIR` は、その値に展開してRead/Editへ渡す。シェルの例は変数を設定した同じ実行内で使う。
-- macOSの `~/Library/Application Support/obsidian/obsidian.json` を読み、フォルダ名が一致する登録が1件で、実パスと `.obsidian` が存在することを確認する。GUIやCLIは起動しない。
+- macOSとWindowsでは、Obsidianのアプリの登録情報から、フォルダ名が一致するVaultを探す。Linuxでは、Obsidian Headless（`ob`）の同期の設定から、Obsidian Syncでの名前が一致するVaultを探す。一致が1件で、実パスと `.obsidian` が存在することを確認する。GUIやCLIは起動しない。
 - 登録なし・同名の重複・登録先の欠落・設定の破損では停止する。以前のパス、アクティブなVault、存在するだけの同名フォルダへ切り替えない。登録情報の形式が変わった場合も推測せず確認する。
-- `OBSIDIAN_CONFIG` は登録情報ファイルの明示指定（別設定・テスト用）。`OBSIDIAN_VAULT` は登録先との一致を検証する指定であり、登録を迂回しない。
+- `OBSIDIAN_CONFIG` はアプリの登録情報ファイルの明示指定（別設定・テスト用）。`OBSIDIAN_VAULT` は登録先との一致を検証する指定であり、登録を迂回しない。
 - スクリプトを使うスキルは、同じ配布先に `obsidian-vault` を導入する。書籍の `--out-dir` など個別出力先の指定はユーザーの明示依頼がある場合だけ使う。
 - qmdで検索・更新する前に、collectionのルートと解決済みパスを照合する。不一致なら停止して設定変更を確認する。Vaultの移動だけではqmd設定は追従しない。
 

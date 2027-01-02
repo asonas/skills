@@ -29,6 +29,18 @@ class VaultResolutionTest < Minitest::Test
     Open3.capture3({ 'OBSIDIAN_CONFIG' => @config, 'OBSIDIAN_VAULT' => override }, RbConfig.ruby, SCRIPT, 'asonas')
   end
 
+  def sync(id, **settings)
+    dir = File.join(@root, 'obsidian-headless/sync', id)
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, 'config.json'), JSON.generate(settings))
+  end
+
+  # Linux does this without being asked to.
+  def resolve_headless
+    call = RUBY_PLATFORM.include?('linux') ? [SCRIPT, 'asonas'] : ['-r', SCRIPT, '-e', "puts ObsidianVault.resolve('asonas', headless: true)"]
+    Open3.capture3({ 'XDG_CONFIG_HOME' => @root, 'OBSIDIAN_CONFIG' => nil, 'OBSIDIAN_VAULT' => nil }, RbConfig.ruby, *call)
+  end
+
   def test_registered_vault_wins_even_when_old_vault_still_exists
     stdout, stderr, status = resolve
     assert status.success?, stderr
@@ -61,6 +73,33 @@ class VaultResolutionTest < Minitest::Test
     refute status.success?
     assert_empty stdout
     assert_includes stderr, 'Cannot read Obsidian registration'
+  end
+
+  # As on a server, where no app runs.
+  def test_headless_vault_is_found_by_its_name_in_obsidian_sync
+    on_server = File.dirname(@current)
+    FileUtils.mkdir_p(File.join(on_server, '.obsidian'))
+    sync('1', 'vaultName' => 'asonas', 'vaultPath' => on_server)
+    sync('2', 'vaultName' => 'asonas-old', 'vaultPath' => @old)
+    stdout, stderr, status = resolve_headless
+    assert status.success?, stderr
+    assert_equal "#{File.realpath(on_server)}\n", stdout
+
+    sync('2', 'vaultName' => 'asonas', 'vaultPath' => @old)
+    stdout, stderr, status = resolve_headless
+    refute status.success?
+    assert_empty stdout
+    assert_includes stderr, 'Expected one registered vault'
+  end
+
+  def test_settings_that_hold_the_key_of_the_vault_are_never_printed
+    sync('1', 'vaultName' => 'asonas', 'vaultPath' => @current)
+    File.write(File.join(@root, 'obsidian-headless/sync/1/config.json'), '{"encryptionKey": synthetic-key}')
+    stdout, stderr, status = resolve_headless
+    refute status.success?
+    assert_empty stdout
+    assert_includes stderr, 'Cannot read the settings of Obsidian Headless'
+    refute_includes stderr, 'synthetic-key'
   end
 
   def test_importers_reject_a_stale_vault_before_accessing_external_data
